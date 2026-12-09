@@ -19,9 +19,11 @@ public:
 
     void bind(int index, std::int64_t value);
     void bind(int index, const std::string& value);
-    void bindNull(int index);
     bool next();
     void execute();
+    int columnCount() const;
+    const char* columnName(int column) const;
+    bool isText(int column) const;
     std::int64_t integer(int column) const;
     std::string text(int column) const;
 

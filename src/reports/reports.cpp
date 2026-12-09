@@ -7,10 +7,12 @@
 #include <sstream>
 #include <system_error>
 
+using namespace std;
+
 namespace {
-bool saveText(const std::filesystem::path& path, const std::string& content) {
-    namespace fs = std::filesystem;
-    std::error_code error;
+bool saveText(const filesystem::path& path, const string& content) {
+    namespace fs = filesystem;
+    error_code error;
     if (path.has_parent_path()) {
         fs::create_directories(path.parent_path(), error);
         if (error) {
@@ -25,35 +27,37 @@ bool saveText(const std::filesystem::path& path, const std::string& content) {
         return false;
     }
     const auto temporary = staging / "content";
-    std::ofstream out(temporary, std::ios::binary);
+    ofstream out(temporary, ios::binary);
     out << content;
     out.close();
     if (out) {
         fs::rename(temporary, path, error);
     }
     const bool saved = out && !error;
-    std::error_code cleanupError;
+    error_code cleanupError;
     fs::remove(temporary, cleanupError);
     fs::remove(staging, cleanupError);
     return saved;
 }
 
-struct Section {
-    const char* heading;
-    const char* sql;
-    const char* columnTypes;
-};
-
-void printSection(std::ostream& out, sqlite3* db, const Section& section) {
-    out << '[' << section.heading << "]\n";
-    Statement query(db, section.sql);
+void printTable(ostream& out, sqlite3* db, const char* name, const char* sql) {
+    Statement query(db, sql);
+    const int columns = query.columnCount();
+    out << '[' << name << ": ";
+    for (int column = 0; column < columns; ++column) {
+        if (column > 0) {
+            out << ", ";
+        }
+        out << query.columnName(column);
+    }
+    out << "]\n";
     while (query.next()) {
-        for (int column = 0; section.columnTypes[column]; ++column) {
+        for (int column = 0; column < columns; ++column) {
             if (column > 0) {
                 out << '\t';
             }
-            if (section.columnTypes[column] == 's') {
-                out << std::quoted(query.text(column));
+            if (query.isText(column)) {
+                out << quoted(query.text(column));
             } else {
                 out << query.integer(column);
             }
@@ -64,13 +68,13 @@ void printSection(std::ostream& out, sqlite3* db, const Section& section) {
 }
 } // namespace
 
-std::string formatMoney(Money amount) {
-    std::ostringstream result;
-    result << amount / 100 << ',' << std::setfill('0') << std::setw(2) << amount % 100 << " ₽";
+string formatMoney(Money amount) {
+    ostringstream result;
+    result << amount / 100 << ',' << setfill('0') << setw(2) << amount % 100 << " ₽";
     return result.str();
 }
 
-void writeReceipt(std::ostream& out, sqlite3* db, Id orderId) {
+void writeReceipt(ostream& out, sqlite3* db, Id orderId) {
     const Order order = getOrder(db, orderId);
     out << "Чек покупки №" << order.id << '\n'
         << "Дата (UTC): " << order.date << "\nПокупатель: " << order.customer << "\n\n";
@@ -84,34 +88,37 @@ void writeReceipt(std::ostream& out, sqlite3* db, Id orderId) {
     out << "Итого: " << formatMoney(orderTotal(order)) << '\n';
 }
 
-bool saveReceipt(sqlite3* db, Id orderId, const std::filesystem::path& path) {
-    std::ostringstream receipt;
+bool saveReceipt(sqlite3* db, Id orderId, const filesystem::path& path, ostream* display) {
+    ostringstream receipt;
     writeReceipt(receipt, db, orderId);
-    return saveText(path, receipt.str());
+    const string text = receipt.str();
+    if (display) {
+        *display << text;
+    }
+    return saveText(path, text);
 }
 
-bool exportShop(sqlite3* db, const std::filesystem::path& path) {
-    const Section sections[] = {
-        {"categories: id, name", "SELECT id,name FROM categories ORDER BY id", "is"},
-        {"products: id, category_id, model",
-         "SELECT id,category_id,model FROM products ORDER BY id", "iis"},
-        {"variants: id, product_id, color, size, price_kopecks, stock",
-         "SELECT id,product_id,color,size,price,stock FROM variants ORDER BY id", "iissii"},
-        {"customers: id, name, email", "SELECT id,name,email FROM customers ORDER BY id", "iss"},
-        {"orders: id, customer_id, created_at",
-         "SELECT id,customer_id,created_at FROM orders ORDER BY id", "iis"},
-        {"order_items: order_id, variant_id, quantity, unit_price_kopecks",
-         "SELECT order_id,variant_id,quantity,unit_price FROM order_items ORDER BY order_id,variant_id", "iiii"},
-        {"stock_movements: id, variant_id, order_id_or_0, kind, delta, before, after, created_at",
-         "SELECT id,variant_id,order_id,kind,delta,stock_before,stock_after,created_at FROM stock_movements ORDER BY id",
-         "iiisiiis"},
-    };
-    std::ostringstream exportText;
+bool exportShop(sqlite3* db, const filesystem::path& path) {
+    ostringstream exportText;
     exportText << "STORE 1\n\n";
+    // Все разделы выгрузки отражают один момент, даже если параллельно оформляется заказ.
     Transaction snapshot(db, false);
-    for (const auto& section : sections) {
-        printSection(exportText, db, section);
-    }
+    printTable(exportText, db, "categories", "SELECT id, name FROM categories ORDER BY id");
+    printTable(exportText, db, "products", "SELECT id, category_id, model FROM products ORDER BY id");
+    printTable(exportText, db, "variants", R"sql(
+        SELECT id, product_id, color, size, price AS price_kopecks, stock FROM variants ORDER BY id
+    )sql");
+    printTable(exportText, db, "customers", "SELECT id, name, email FROM customers ORDER BY id");
+    printTable(exportText, db, "orders", "SELECT id, customer_id, created_at FROM orders ORDER BY id");
+    printTable(exportText, db, "order_items", R"sql(
+        SELECT order_id, variant_id, quantity, unit_price AS unit_price_kopecks
+        FROM order_items ORDER BY order_id, variant_id
+    )sql");
+    printTable(exportText, db, "stock_movements", R"sql(
+        SELECT id, variant_id, coalesce(order_id, 0) AS order_id_or_0, kind, delta,
+               stock_before AS before, stock_after AS after, created_at
+        FROM stock_movements ORDER BY id
+    )sql");
     snapshot.commit();
     return saveText(path, exportText.str());
 }

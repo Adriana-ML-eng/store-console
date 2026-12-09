@@ -5,24 +5,27 @@
 #include <limits>
 #include <stdexcept>
 
+using namespace std;
+
 namespace {
 void requireQuantity(Quantity quantity) {
     if (quantity <= 0) {
-        throw std::invalid_argument("Количество должно быть больше нуля.");
+        throw invalid_argument("Количество должно быть больше нуля.");
     }
 }
 
-bool changeStock(sqlite3* db, Id variantId, Quantity delta, const std::string& kind,
+bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
                  Id orderId = 0) {
     const Quantity before = getStock(db, variantId);
     if (delta < -before) {
         return false;
     }
-    if (delta > std::numeric_limits<Quantity>::max() - before) {
-        throw std::overflow_error("Остаток слишком велик.");
+    if (delta > numeric_limits<Quantity>::max() - before) {
+        throw overflow_error("Остаток слишком велик.");
     }
     const Quantity after = before + delta;
 
+    // Остаток и запись журнала меняются в одной транзакции.
     Statement update(db, "UPDATE variants SET stock = ? WHERE id = ?");
     update.bind(1, after);
     update.bind(2, variantId);
@@ -30,14 +33,10 @@ bool changeStock(sqlite3* db, Id variantId, Quantity delta, const std::string& k
 
     Statement insert(db, R"sql(
         INSERT INTO stock_movements(variant_id, order_id, kind, delta, stock_before, stock_after)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (?, NULLIF(?, 0), ?, ?, ?, ?)
     )sql");
     insert.bind(1, variantId);
-    if (orderId == 0) {
-        insert.bindNull(2);
-    } else {
-        insert.bind(2, orderId);
-    }
+    insert.bind(2, orderId);
     insert.bind(3, kind);
     insert.bind(4, delta);
     insert.bind(5, before);
@@ -68,13 +67,14 @@ bool writeOffStock(sqlite3* db, Id variantId, Quantity quantity) {
 void recordSale(sqlite3* db, Id orderId, Id variantId, Quantity quantity) {
     requireQuantity(quantity);
     if (orderId <= 0) {
-        throw std::invalid_argument("Укажите номер покупки.");
+        throw invalid_argument("Укажите номер покупки.");
     }
     if (sqlite3_txn_state(db, "main") != SQLITE_TXN_WRITE) {
-        throw std::logic_error("Расход по покупке требует транзакции записи.");
+        throw logic_error("Расход по покупке требует транзакции записи.");
     }
     if (!changeStock(db, variantId, -quantity, "sale", orderId)) {
-        throw std::runtime_error("Недостаточно товара для покупки.");
+        throw runtime_error("Недостаточно товара для варианта №" + to_string(variantId) +
+                            ". В наличии: " + to_string(getStock(db, variantId)) + ".");
     }
 }
 
@@ -82,18 +82,18 @@ Quantity getStock(sqlite3* db, Id variantId) {
     Statement query(db, "SELECT stock FROM variants WHERE id = ?");
     query.bind(1, variantId);
     if (!query.next()) {
-        throw std::runtime_error("Вариант товара не найден.");
+        throw runtime_error("Вариант товара не найден.");
     }
     return query.integer(0);
 }
 
-std::vector<StockMovement> getStockMovements(sqlite3* db, Id variantId) {
+vector<StockMovement> getStockMovements(sqlite3* db, Id variantId) {
     Statement query(db, R"sql(
         SELECT variant_id, order_id, created_at, kind, delta, stock_before, stock_after
         FROM stock_movements WHERE ?1 = 0 OR variant_id = ?1 ORDER BY id
     )sql");
     query.bind(1, variantId);
-    std::vector<StockMovement> movements;
+    vector<StockMovement> movements;
     while (query.next()) {
         movements.push_back({query.integer(0), query.integer(1), query.text(2), query.text(3),
                              query.integer(4), query.integer(5), query.integer(6)});

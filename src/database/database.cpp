@@ -3,6 +3,8 @@
 #include <sqlite3.h>
 #include <stdexcept>
 
+using namespace std;
+
 namespace {
 constexpr char schema[] = R"sql(
 CREATE TABLE IF NOT EXISTS categories (
@@ -63,17 +65,17 @@ CREATE INDEX IF NOT EXISTS movements_by_variant ON stock_movements(variant_id, i
 
 void check(sqlite3* db, int result) {
     if (result != SQLITE_OK) {
-        throw std::runtime_error(std::string("SQLite: ") + sqlite3_errmsg(db));
+        throw runtime_error(string("SQLite: ") + sqlite3_errmsg(db));
     }
 }
 } // namespace
 
-sqlite3* openDatabase(const std::string& path) {
+sqlite3* openDatabase(const string& path) {
     sqlite3* db = nullptr;
     const int result = sqlite3_open(path.c_str(), &db);
     try {
         if (!db) {
-            throw std::runtime_error("Не удалось открыть базу данных.");
+            throw runtime_error("Не удалось открыть базу данных.");
         }
         check(db, result);
         check(db, sqlite3_busy_timeout(db, 5000));
@@ -104,17 +106,13 @@ Statement::~Statement() {
     sqlite3_finalize(statement_);
 }
 
-void Statement::bind(int index, std::int64_t value) {
+void Statement::bind(int index, int64_t value) {
     check(sqlite3_db_handle(statement_), sqlite3_bind_int64(statement_, index, value));
 }
 
-void Statement::bind(int index, const std::string& value) {
+void Statement::bind(int index, const string& value) {
     check(sqlite3_db_handle(statement_),
           sqlite3_bind_text64(statement_, index, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
-}
-
-void Statement::bindNull(int index) {
-    check(sqlite3_db_handle(statement_), sqlite3_bind_null(statement_, index));
 }
 
 bool Statement::next() {
@@ -130,18 +128,30 @@ bool Statement::next() {
 
 void Statement::execute() {
     if (next()) {
-        throw std::logic_error("SQL-команда вернула строки вместо выполнения записи.");
+        throw logic_error("SQL-команда вернула строки вместо выполнения записи.");
     }
 }
 
-std::int64_t Statement::integer(int column) const {
+int Statement::columnCount() const {
+    return sqlite3_column_count(statement_);
+}
+
+const char* Statement::columnName(int column) const {
+    return sqlite3_column_name(statement_, column);
+}
+
+bool Statement::isText(int column) const {
+    return sqlite3_column_type(statement_, column) == SQLITE_TEXT;
+}
+
+int64_t Statement::integer(int column) const {
     return sqlite3_column_int64(statement_, column);
 }
 
-std::string Statement::text(int column) const {
+string Statement::text(int column) const {
     const auto* value = sqlite3_column_text(statement_, column);
-    return value ? std::string(reinterpret_cast<const char*>(value),
-                               sqlite3_column_bytes(statement_, column)) : std::string{};
+    return value ? string(reinterpret_cast<const char*>(value),
+                               sqlite3_column_bytes(statement_, column)) : string{};
 }
 
 Transaction::Transaction(sqlite3* db, bool write) : db_(db) {

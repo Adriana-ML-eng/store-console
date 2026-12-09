@@ -7,19 +7,21 @@
 #include <map>
 #include <stdexcept>
 
+using namespace std;
+
 namespace {
-std::map<Id, Quantity> combineCart(const std::vector<CartItem>& cart) {
+map<Id, Quantity> combineCart(const vector<CartItem>& cart) {
     if (cart.empty()) {
-        throw std::invalid_argument("Корзина пуста.");
+        throw invalid_argument("Корзина пуста.");
     }
-    std::map<Id, Quantity> quantities;
+    map<Id, Quantity> quantities;
     for (const CartItem& item : cart) {
         if (item.variantId <= 0 || item.quantity <= 0) {
-            throw std::invalid_argument("Укажите номер варианта и положительное количество.");
+            throw invalid_argument("Укажите номер варианта и положительное количество.");
         }
         Quantity& quantity = quantities[item.variantId];
-        if (item.quantity > std::numeric_limits<Quantity>::max() - quantity) {
-            throw std::overflow_error("Количество товара слишком велико.");
+        if (item.quantity > numeric_limits<Quantity>::max() - quantity) {
+            throw overflow_error("Количество товара слишком велико.");
         }
         quantity += item.quantity;
     }
@@ -30,48 +32,36 @@ void requireCustomer(sqlite3* db, Id customerId) {
     Statement query(db, "SELECT id FROM customers WHERE id = ?");
     query.bind(1, customerId);
     if (!query.next()) {
-        throw std::runtime_error("Покупатель не найден.");
+        throw runtime_error("Покупатель не найден.");
     }
 }
 } // namespace
 
-Id createOrder(sqlite3* db, Id customerId, const std::vector<CartItem>& cart) {
+Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
     const auto quantities = combineCart(cart);
     Transaction transaction(db);
     requireCustomer(db, customerId);
-
-    Order order{};
-    for (const auto& [variantId, quantity] : quantities) {
-        Statement query(db, "SELECT price, stock FROM variants WHERE id = ?");
-        query.bind(1, variantId);
-        if (!query.next()) {
-            throw std::runtime_error("Вариант №" + std::to_string(variantId) + " не найден.");
-        }
-        const Quantity stock = query.integer(1);
-        if (quantity > stock) {
-            throw std::runtime_error("Недостаточно товара для варианта №" + std::to_string(variantId) +
-                                     ". В наличии: " + std::to_string(stock) + ".");
-        }
-        order.lines.push_back({variantId, {}, {}, {}, quantity, query.integer(0), stock, stock - quantity});
-    }
-    orderTotal(order);
 
     Statement insertOrder(db, "INSERT INTO orders(customer_id) VALUES (?)");
     insertOrder.bind(1, customerId);
     insertOrder.execute();
     const Id orderId = sqlite3_last_insert_rowid(db);
 
-    for (const OrderLine& line : order.lines) {
+    // Цена фиксируется при продаже. Если любая позиция не пройдёт проверку,
+    // транзакция отменит и заказ, и уже записанные складские движения.
+    for (const auto& [variantId, quantity] : quantities) {
         Statement insertLine(db, R"sql(
-            INSERT INTO order_items(order_id, variant_id, quantity, unit_price) VALUES (?, ?, ?, ?)
+            INSERT INTO order_items(order_id, variant_id, quantity, unit_price)
+            SELECT ?, id, ?, price FROM variants WHERE id = ?
         )sql");
         insertLine.bind(1, orderId);
-        insertLine.bind(2, line.variantId);
-        insertLine.bind(3, line.quantity);
-        insertLine.bind(4, line.unitPrice);
+        insertLine.bind(2, quantity);
+        insertLine.bind(3, variantId);
         insertLine.execute();
-        recordSale(db, orderId, line.variantId, line.quantity);
+        recordSale(db, orderId, variantId, quantity);
     }
+    // До фиксации проверяем, что сумма покупки помещается в тип Money.
+    getOrderTotal(db, orderId);
     transaction.commit();
     return orderId;
 }
@@ -91,7 +81,7 @@ Order getOrder(sqlite3* db, Id orderId) {
     )sql");
     query.bind(1, orderId);
     if (!query.next()) {
-        throw std::runtime_error("Покупка не найдена.");
+        throw runtime_error("Покупка не найдена.");
     }
     Order order{orderId, query.text(0), query.text(1), {}};
     do {
@@ -103,10 +93,10 @@ Order getOrder(sqlite3* db, Id orderId) {
 
 Money lineTotal(const OrderLine& line) {
     if (line.quantity <= 0 || line.unitPrice <= 0) {
-        throw std::invalid_argument("Цена и количество позиции должны быть больше нуля.");
+        throw invalid_argument("Цена и количество позиции должны быть больше нуля.");
     }
-    if (line.quantity > std::numeric_limits<Money>::max() / line.unitPrice) {
-        throw std::overflow_error("Стоимость позиции слишком велика.");
+    if (line.quantity > numeric_limits<Money>::max() / line.unitPrice) {
+        throw overflow_error("Стоимость позиции слишком велика.");
     }
     return line.quantity * line.unitPrice;
 }
@@ -115,8 +105,8 @@ Money orderTotal(const Order& order) {
     Money total = 0;
     for (const OrderLine& line : order.lines) {
         const Money amount = lineTotal(line);
-        if (amount > std::numeric_limits<Money>::max() - total) {
-            throw std::overflow_error("Сумма покупки слишком велика.");
+        if (amount > numeric_limits<Money>::max() - total) {
+            throw overflow_error("Сумма покупки слишком велика.");
         }
         total += amount;
     }
@@ -127,11 +117,11 @@ Money getOrderTotal(sqlite3* db, Id orderId) {
     return orderTotal(getOrder(db, orderId));
 }
 
-std::vector<Id> getCustomerOrders(sqlite3* db, Id customerId) {
+vector<Id> getCustomerOrders(sqlite3* db, Id customerId) {
     requireCustomer(db, customerId);
     Statement query(db, "SELECT id FROM orders WHERE customer_id = ? ORDER BY id");
     query.bind(1, customerId);
-    std::vector<Id> orders;
+    vector<Id> orders;
     while (query.next()) {
         orders.push_back(query.integer(0));
     }

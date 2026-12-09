@@ -1,0 +1,13 @@
+#pragma once
+
+#include "../types.hpp"
+#include <filesystem>
+#include <iosfwd>
+#include <string>
+
+struct sqlite3;
+
+std::string formatMoney(Money amount);
+void writeReceipt(std::ostream& out, sqlite3* db, Id orderId);
+bool saveReceipt(sqlite3* db, Id orderId, const std::filesystem::path& path);
+bool exportShop(sqlite3* db, const std::filesystem::path& path);

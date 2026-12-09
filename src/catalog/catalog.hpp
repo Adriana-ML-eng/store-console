@@ -1,0 +1,30 @@
+#pragma once
+
+#include "../types.hpp"
+#include <string>
+#include <vector>
+
+struct sqlite3;
+
+struct Category {
+    Id id;
+    std::string name;
+};
+
+struct CatalogEntry {
+    Id productId;
+    std::string category;
+    std::string model;
+    Id variantId;
+    std::string color;
+    std::string size;
+    Money price;
+    Quantity stock;
+};
+
+Id addCategory(sqlite3* db, const std::string& name);
+Id addProduct(sqlite3* db, Id categoryId, const std::string& model);
+Id addVariant(sqlite3* db, Id productId, const std::string& color,
+              const std::string& size, Money price);
+std::vector<Category> getCategories(sqlite3* db);
+std::vector<CatalogEntry> getProductsByCategory(sqlite3* db, Id categoryId = 0);

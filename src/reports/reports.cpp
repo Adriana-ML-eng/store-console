@@ -21,12 +21,17 @@ bool saveText(const filesystem::path& path, const string& content) {
         }
     }
 
-    // Резервируем временную папку рядом с файлом, чтобы запись оставалась атомарной.
-    auto staging = path;
-    staging += ".tmp";
-    // Если временная папка уже занята, завершаем попытку, чтобы два процесса не писали в один файл.
-    if (!fs::create_directory(staging, error)) {
-        return false;
+    // create_directory резервирует имя за одной записью. После сбоя занятые имена пропускаем.
+    fs::path staging;
+    for (unsigned long long suffix = 0; ; ++suffix) {
+        staging = path;
+        staging += ".tmp." + to_string(suffix);
+        if (fs::create_directory(staging, error)) {
+            break;
+        }
+        if (error && error != errc::file_exists) {
+            return false;
+        }
     }
     const auto temporary = staging / "content";
     ofstream out(temporary, ios::binary);

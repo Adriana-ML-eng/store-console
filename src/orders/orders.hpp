@@ -28,9 +28,15 @@ struct Order {
     std::vector<OrderLine> lines;
 };
 
+struct OrderSummary {
+    Id id;
+    std::string date;
+    Money total;
+};
+
 Id createOrder(sqlite3* db, Id customerId, const std::vector<CartItem>& cart);
 Money getOrderTotal(sqlite3* db, Id orderId);
-std::vector<Id> getCustomerOrders(sqlite3* db, Id customerId);
+std::vector<OrderSummary> getCustomerOrders(sqlite3* db, Id customerId);
 Order getOrder(sqlite3* db, Id orderId);
 Money lineTotal(const OrderLine& line);
 Money orderTotal(const Order& order);

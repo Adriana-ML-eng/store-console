@@ -54,12 +54,11 @@ bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
 } // namespace
 
 // Приход одновременно пополняет вариант и оставляет запись в журнале.
-bool receiveStock(sqlite3* db, Id variantId, Quantity quantity) {
+void receiveStock(sqlite3* db, Id variantId, Quantity quantity) {
     requireQuantity(quantity);
     Transaction transaction(db);
     changeStock(db, variantId, quantity, "receipt");
     transaction.commit();
-    return true;
 }
 
 // При нехватке товара выходим до фиксации: остаток и журнал сохраняют прежние значения.

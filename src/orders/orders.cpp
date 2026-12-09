@@ -133,13 +133,21 @@ Money getOrderTotal(sqlite3* db, Id orderId) {
 }
 
 // У зарегистрированного покупателя список может быть пуст, если покупок ещё не было.
-vector<Id> getCustomerOrders(sqlite3* db, Id customerId) {
+vector<OrderSummary> getCustomerOrders(sqlite3* db, Id customerId) {
     requireCustomer(db, customerId);
-    Statement query(db, "SELECT id FROM orders WHERE customer_id = ? ORDER BY id");
+    // createOrder проверяет произведения и сумму в копейках до фиксации заказа.
+    Statement query(db, R"sql(
+        SELECT o.id, o.created_at, SUM(i.quantity * i.unit_price)
+        FROM orders o
+        JOIN order_items i ON i.order_id = o.id
+        WHERE o.customer_id = ?
+        GROUP BY o.id, o.created_at
+        ORDER BY o.id
+    )sql");
     query.bind(1, customerId);
-    vector<Id> orders;
+    vector<OrderSummary> orders;
     while (query.next()) {
-        orders.push_back(query.integer(0));
+        orders.push_back({query.integer(0), query.text(1), query.integer(2)});
     }
     return orders;
 }

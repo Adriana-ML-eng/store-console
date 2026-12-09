@@ -5,12 +5,11 @@
 #include "../reports/reports.hpp"
 #include "../stock/stock.hpp"
 
-#include <charconv>
+#include "input.hpp"
+
 #include <iostream>
-#include <limits>
 #include <memory>
 #include <stdexcept>
-#include <string_view>
 
 using namespace std;
 
@@ -34,41 +33,12 @@ string readText(const char* prompt) {
     return input.substr(first, input.find_last_not_of(" \t\r") - first + 1);
 }
 
-int64_t parseNumber(string_view input) {
-    if (input.empty() || input.front() == '-') {
-        throw invalid_argument("Введите целое неотрицательное число.");
-    }
-    int64_t value = 0;
-    // Проверяем также конец строки, чтобы ввод вроде «10шт» не превратился в число 10.
-    const auto result = from_chars(input.data(), input.data() + input.size(), value);
-    if (result.ec != errc{} || result.ptr != input.data() + input.size()) {
-        throw invalid_argument("Введите целое неотрицательное число.");
-    }
-    return value;
-}
-
 int64_t readNumber(const char* prompt) {
     return parseNumber(readText(prompt));
 }
 
 Money readPrice() {
-    const string input = readText("Цена в рублях (например, 350,50): ");
-    const auto separator = input.find_first_of(",.");
-    const Money rubles = parseNumber(string_view(input).substr(0, separator));
-    // Разбираем дробную часть как целое число: 350,5 и 350,50 дают одинаковую цену.
-    Money kopecks = 0;
-    if (separator != string::npos) {
-        const auto fraction = string_view(input).substr(separator + 1);
-        if (fraction.empty() || fraction.size() > 2) {
-            throw invalid_argument("Укажите одну или две цифры после разделителя.");
-        }
-        kopecks = parseNumber(fraction) * (fraction.size() == 1 ? 10 : 1);
-    }
-    // Цена хранится в копейках. Проверка гарантирует, что умножение рублей на 100 поместится в Money.
-    if (rubles > (numeric_limits<Money>::max() - kopecks) / 100) {
-        throw overflow_error("Цена слишком велика.");
-    }
-    return rubles * 100 + kopecks;
+    return parsePrice(readText("Цена в рублях (например, 350,50): "));
 }
 
 void showCatalog(sqlite3* db) {
@@ -159,9 +129,8 @@ void showHistory(sqlite3* db) {
     if (orders.empty()) {
         cout << "Покупок пока нет.\n";
     }
-    for (Id id : orders) {
-        const Order order = getOrder(db, id);
-        cout << "Покупка №" << id << " · " << order.date << " · " << formatMoney(orderTotal(order)) << '\n';
+    for (const OrderSummary& order : orders) {
+        cout << "Покупка №" << order.id << " · " << order.date << " · " << formatMoney(order.total) << '\n';
     }
 }
 
@@ -224,13 +193,13 @@ void runCommand(sqlite3* db, int64_t choice) {
         case 8: {
             const Id variantId = readNumber("Номер варианта: ");
             const Quantity quantity = readNumber("Количество: ");
-            const bool saved = choice == 7 ? receiveStock(db, variantId, quantity) :
-                                            writeOffStock(db, variantId, quantity);
-            if (saved) {
-                cout << "Движение записано. Остаток: " << getStock(db, variantId) << " шт.\n";
-            } else {
+            if (choice == 7) {
+                receiveStock(db, variantId, quantity);
+            } else if (!writeOffStock(db, variantId, quantity)) {
                 cout << "Недостаточно товара для списания.\n";
+                break;
             }
+            cout << "Движение записано. Остаток: " << getStock(db, variantId) << " шт.\n";
             break;
         }
         case 9: {

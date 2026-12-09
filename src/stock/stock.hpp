@@ -20,7 +20,7 @@ struct StockMovement {
     Quantity after;
 };
 
-bool receiveStock(sqlite3* db, Id variantId, Quantity quantity);
+void receiveStock(sqlite3* db, Id variantId, Quantity quantity);
 bool writeOffStock(sqlite3* db, Id variantId, Quantity quantity);
 Quantity getStock(sqlite3* db, Id variantId);
 std::vector<StockMovement> getStockMovements(sqlite3* db, Id variantId = 0);

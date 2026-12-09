@@ -6,13 +6,16 @@
 
 struct sqlite3;
 
+// Позиция для чека содержит цену продажи в копейках и остатки в момент списания.
 struct OrderLine {
     Id variantId;
     std::string model;
     std::string color;
     std::string size;
     Quantity quantity;
+    // Цена за одну единицу, скопированная в позицию в момент оформления.
     Money unitPrice;
+    // Сколько единиц этого варианта было непосредственно перед продажей.
     Quantity stockBefore;
     Quantity stockAfter;
 };
@@ -21,6 +24,7 @@ struct Order {
     Id id;
     std::string date;
     std::string customer;
+    // Один заказ объединяет все его позиции, даже если покупатель выбрал разные модели.
     std::vector<OrderLine> lines;
 };
 

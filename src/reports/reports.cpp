@@ -13,6 +13,7 @@ namespace {
 bool saveText(const filesystem::path& path, const string& content) {
     namespace fs = filesystem;
     error_code error;
+    // У чека путь содержит receipts/, а у shop.txt родительская папка в пути не указана.
     if (path.has_parent_path()) {
         fs::create_directories(path.parent_path(), error);
         if (error) {
@@ -23,16 +24,19 @@ bool saveText(const filesystem::path& path, const string& content) {
     // Резервируем временную папку рядом с файлом, чтобы запись оставалась атомарной.
     auto staging = path;
     staging += ".tmp";
+    // Если временная папка уже занята, завершаем попытку, чтобы два процесса не писали в один файл.
     if (!fs::create_directory(staging, error)) {
         return false;
     }
     const auto temporary = staging / "content";
     ofstream out(temporary, ios::binary);
     out << content;
+    // Закрытие дописывает буфер на диск. Проверка потока ниже учитывает ошибку этой последней записи.
     out.close();
     if (out) {
         fs::rename(temporary, path, error);
     }
+    // Запоминаем исход сохранения до уборки временных файлов: у уборки собственный код ошибки.
     const bool saved = out && !error;
     error_code cleanupError;
     fs::remove(temporary, cleanupError);
@@ -42,6 +46,7 @@ bool saveText(const filesystem::path& path, const string& content) {
 
 void printTable(ostream& out, sqlite3* db, const char* name, const char* sql) {
     Statement query(db, sql);
+    // Заголовок строится по полям SELECT, включая их имена после AS.
     const int columns = query.columnCount();
     out << '[' << name << ": ";
     for (int column = 0; column < columns; ++column) {
@@ -51,6 +56,7 @@ void printTable(ostream& out, sqlite3* db, const char* name, const char* sql) {
         out << query.columnName(column);
     }
     out << "]\n";
+    // Текст заключаем в кавычки и экранируем, числовые поля сохраняем в исходных единицах.
     while (query.next()) {
         for (int column = 0; column < columns; ++column) {
             if (column > 0) {
@@ -68,12 +74,14 @@ void printTable(ostream& out, sqlite3* db, const char* name, const char* sql) {
 }
 } // namespace
 
+// Остаток от деления — копейки; сохраняем две цифры, даже если их меньше десяти.
 string formatMoney(Money amount) {
     ostringstream result;
     result << amount / 100 << ',' << setfill('0') << setw(2) << amount % 100 << " ₽";
     return result.str();
 }
 
+// Используем данные завершённой покупки, чтобы поздние поставки не изменили остатки в чеке.
 void writeReceipt(ostream& out, sqlite3* db, Id orderId) {
     const Order order = getOrder(db, orderId);
     out << "Чек покупки №" << order.id << '\n'
@@ -85,13 +93,16 @@ void writeReceipt(ostream& out, sqlite3* db, Id orderId) {
             << " = " << formatMoney(lineTotal(line)) << '\n'
             << "Остаток до → после: " << line.stockBefore << " → " << line.stockAfter << " шт.\n\n";
     }
+    // Итог сначала вычисляется в копейках; formatMoney добавляет запятую и знак рубля только при выводе.
     out << "Итого: " << formatMoney(orderTotal(order)) << '\n';
 }
 
 bool saveReceipt(sqlite3* db, Id orderId, const filesystem::path& path, ostream* display) {
     ostringstream receipt;
     writeReceipt(receipt, db, orderId);
+    // На экран и в файл отправляется один и тот же подготовленный текст.
     const string text = receipt.str();
+    // При вызове из меню display указывает на cout. Можно передать nullptr, чтобы сохранить чек только в файл.
     if (display) {
         *display << text;
     }
@@ -114,11 +125,13 @@ bool exportShop(sqlite3* db, const filesystem::path& path) {
         SELECT order_id, variant_id, quantity, unit_price AS unit_price_kopecks
         FROM order_items ORDER BY order_id, variant_id
     )sql");
+    // В файле для ручных движений пишем номер заказа 0. В самой базе ссылка по-прежнему хранится как NULL.
     printTable(exportText, db, "stock_movements", R"sql(
         SELECT id, variant_id, coalesce(order_id, 0) AS order_id_or_0, kind, delta,
                stock_before AS before, stock_after AS after, created_at
         FROM stock_movements ORDER BY id
     )sql");
+    // Снимок целиком собран в памяти: завершаем чтение базы до записи на диск.
     snapshot.commit();
     return saveText(path, exportText.str());
 }

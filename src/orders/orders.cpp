@@ -14,12 +14,15 @@ map<Id, Quantity> combineCart(const vector<CartItem>& cart) {
     if (cart.empty()) {
         throw invalid_argument("Корзина пуста.");
     }
+    // Позиция заказа уникальна по варианту, поэтому повторные добавления в корзину складываем.
     map<Id, Quantity> quantities;
     for (const CartItem& item : cart) {
         if (item.variantId <= 0 || item.quantity <= 0) {
             throw invalid_argument("Укажите номер варианта и положительное количество.");
         }
+        // При первом обращении map создаёт количество 0. Ссылка позволяет увеличить сумму прямо в этой записи.
         Quantity& quantity = quantities[item.variantId];
+        // Сравниваем с ещё доступным диапазоном до сложения — переполнение нельзя проверять задним числом.
         if (item.quantity > numeric_limits<Quantity>::max() - quantity) {
             throw overflow_error("Количество товара слишком велико.");
         }
@@ -28,6 +31,7 @@ map<Id, Quantity> combineCart(const vector<CartItem>& cart) {
     return quantities;
 }
 
+// Одинаковая проверка для оформления покупки и просмотра истории по номеру покупателя.
 void requireCustomer(sqlite3* db, Id customerId) {
     Statement query(db, "SELECT id FROM customers WHERE id = ?");
     query.bind(1, customerId);
@@ -40,8 +44,10 @@ void requireCustomer(sqlite3* db, Id customerId) {
 Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
     const auto quantities = combineCart(cart);
     Transaction transaction(db);
+    // Проверяем номер клиента до записи шапки заказа.
     requireCustomer(db, customerId);
 
+    // Сначала получаем общий номер покупки, на который сошлются позиции и склад.
     Statement insertOrder(db, "INSERT INTO orders(customer_id) VALUES (?)");
     insertOrder.bind(1, customerId);
     insertOrder.execute();
@@ -54,10 +60,12 @@ Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
             INSERT INTO order_items(order_id, variant_id, quantity, unit_price)
             SELECT ?, id, ?, price FROM variants WHERE id = ?
         )sql");
+        // Три параметра — номер заказа, количество и номер варианта. Значение price для позиции берёт SELECT.
         insertLine.bind(1, orderId);
         insertLine.bind(2, quantity);
         insertLine.bind(3, variantId);
         insertLine.execute();
+        // Теперь позиция существует, и расход может ссылаться на эту пару order_id и variant_id.
         recordSale(db, orderId, variantId, quantity);
     }
     // До фиксации проверяем, что сумма покупки помещается в тип Money.
@@ -66,6 +74,7 @@ Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
     return orderId;
 }
 
+// Чек объединяет модель и покупателя с ценой и остатками, записанными именно для этой продажи.
 Order getOrder(sqlite3* db, Id orderId) {
     Statement query(db, R"sql(
         SELECT o.created_at, c.name, v.id, p.model, v.color, v.size, i.quantity, i.unit_price,
@@ -80,10 +89,12 @@ Order getOrder(sqlite3* db, Id orderId) {
         ORDER BY v.id
     )sql");
     query.bind(1, orderId);
+    // Отсутствие первой строки означает, что по этому номеру нечего печатать.
     if (!query.next()) {
         throw runtime_error("Покупка не найдена.");
     }
     Order order{orderId, query.text(0), query.text(1), {}};
+    // Первая строка уже выбрана выше. do обрабатывает её до перехода к следующей позиции.
     do {
         order.lines.push_back({query.integer(2), query.text(3), query.text(4), query.text(5),
                                query.integer(6), query.integer(7), query.integer(8), query.integer(9)});
@@ -91,6 +102,7 @@ Order getOrder(sqlite3* db, Id orderId) {
     return order;
 }
 
+// Проверяем предел до умножения, пока результат ещё точно помещается в Money.
 Money lineTotal(const OrderLine& line) {
     if (line.quantity <= 0 || line.unitPrice <= 0) {
         throw invalid_argument("Цена и количество позиции должны быть больше нуля.");
@@ -101,8 +113,10 @@ Money lineTotal(const OrderLine& line) {
     return line.quantity * line.unitPrice;
 }
 
+// Даже если каждая позиция помещается в Money, их общая сумма может превысить предел.
 Money orderTotal(const Order& order) {
     Money total = 0;
+    // Например, для двух пар по 35050 копеек lineTotal вернёт 70100. Такую сумму прибавляем один раз.
     for (const OrderLine& line : order.lines) {
         const Money amount = lineTotal(line);
         if (amount > numeric_limits<Money>::max() - total) {
@@ -114,9 +128,11 @@ Money orderTotal(const Order& order) {
 }
 
 Money getOrderTotal(sqlite3* db, Id orderId) {
+    // getOrder восстанавливает позиции по ID, затем orderTotal считает итог по их сохранённым ценам.
     return orderTotal(getOrder(db, orderId));
 }
 
+// У зарегистрированного покупателя список может быть пуст, если покупок ещё не было.
 vector<Id> getCustomerOrders(sqlite3* db, Id customerId) {
     requireCustomer(db, customerId);
     Statement query(db, "SELECT id FROM orders WHERE customer_id = ? ORDER BY id");

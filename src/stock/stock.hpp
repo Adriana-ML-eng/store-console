@@ -6,11 +6,15 @@
 
 struct sqlite3;
 
+// delta — изменение в штуках; before и after относятся к одной операции склада.
 struct StockMovement {
     Id variantId;
+    // В результате выборки здесь 0 для прихода и ручного списания.
     Id orderId;
     std::string date;
+    // Значение SQLite: receipt, write_off или sale.
     std::string kind;
+    // Положительное число для поступления, отрицательное для расхода.
     Quantity delta;
     Quantity before;
     Quantity after;

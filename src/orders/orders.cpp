@@ -14,6 +14,7 @@ map<Id, Quantity> combineCart(const vector<CartItem>& cart) {
     if (cart.empty()) {
         throw invalid_argument("Корзина пуста.");
     }
+    // Позиция заказа уникальна по варианту, поэтому повторные добавления в корзину складываем.
     map<Id, Quantity> quantities;
     for (const CartItem& item : cart) {
         if (item.variantId <= 0 || item.quantity <= 0) {
@@ -28,6 +29,7 @@ map<Id, Quantity> combineCart(const vector<CartItem>& cart) {
     return quantities;
 }
 
+// Одинаковая проверка для оформления покупки и просмотра истории по номеру покупателя.
 void requireCustomer(sqlite3* db, Id customerId) {
     Statement query(db, "SELECT id FROM customers WHERE id = ?");
     query.bind(1, customerId);
@@ -42,6 +44,7 @@ Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
     Transaction transaction(db);
     requireCustomer(db, customerId);
 
+    // Сначала получаем общий номер покупки, на который сошлются позиции и склад.
     Statement insertOrder(db, "INSERT INTO orders(customer_id) VALUES (?)");
     insertOrder.bind(1, customerId);
     insertOrder.execute();
@@ -66,6 +69,7 @@ Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
     return orderId;
 }
 
+// Чек объединяет модель и покупателя с ценой и остатками, записанными именно для этой продажи.
 Order getOrder(sqlite3* db, Id orderId) {
     Statement query(db, R"sql(
         SELECT o.created_at, c.name, v.id, p.model, v.color, v.size, i.quantity, i.unit_price,
@@ -91,6 +95,7 @@ Order getOrder(sqlite3* db, Id orderId) {
     return order;
 }
 
+// Проверяем предел до умножения, пока результат ещё точно помещается в Money.
 Money lineTotal(const OrderLine& line) {
     if (line.quantity <= 0 || line.unitPrice <= 0) {
         throw invalid_argument("Цена и количество позиции должны быть больше нуля.");
@@ -101,6 +106,7 @@ Money lineTotal(const OrderLine& line) {
     return line.quantity * line.unitPrice;
 }
 
+// Даже если каждая позиция помещается в Money, их общая сумма может превысить предел.
 Money orderTotal(const Order& order) {
     Money total = 0;
     for (const OrderLine& line : order.lines) {
@@ -117,6 +123,7 @@ Money getOrderTotal(sqlite3* db, Id orderId) {
     return orderTotal(getOrder(db, orderId));
 }
 
+// У зарегистрированного покупателя список может быть пуст, если покупок ещё не было.
 vector<Id> getCustomerOrders(sqlite3* db, Id customerId) {
     requireCustomer(db, customerId);
     Statement query(db, "SELECT id FROM orders WHERE customer_id = ? ORDER BY id");

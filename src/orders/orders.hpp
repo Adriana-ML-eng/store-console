@@ -6,6 +6,7 @@
 
 struct sqlite3;
 
+// Позиция для чека содержит цену продажи в копейках и остатки в момент списания.
 struct OrderLine {
     Id variantId;
     std::string model;

@@ -10,6 +10,7 @@ sqlite3* openDatabase(const std::string& path);
 void closeDatabase(sqlite3* db);
 void executeSql(sqlite3* db, const char* sql);
 
+// Владеет подготовленным SQL-запросом и освобождает его при выходе из области видимости.
 class Statement {
 public:
     Statement(sqlite3* db, const char* sql);

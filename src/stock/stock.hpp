@@ -6,6 +6,7 @@
 
 struct sqlite3;
 
+// delta — изменение в штуках; before и after относятся к одной операции склада.
 struct StockMovement {
     Id variantId;
     Id orderId;

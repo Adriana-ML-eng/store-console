@@ -6,6 +6,7 @@
 
 using namespace std;
 
+// SQLite присваивает номер категории; консоль показывает его для добавления моделей.
 Id addCategory(sqlite3* db, const string& name) {
     Statement query(db, "INSERT INTO categories(name) VALUES (?)");
     query.bind(1, name);
@@ -13,6 +14,7 @@ Id addCategory(sqlite3* db, const string& name) {
     return sqlite3_last_insert_rowid(db);
 }
 
+// Внешний ключ category_id связывает модель с существующей категорией.
 Id addProduct(sqlite3* db, Id categoryId, const string& model) {
     Statement query(db, "INSERT INTO products(category_id, model) VALUES (?, ?)");
     query.bind(1, categoryId);
@@ -26,6 +28,7 @@ Id addVariant(sqlite3* db, Id productId, const string& color,
     if (price <= 0) {
         throw invalid_argument("Цена должна быть больше нуля.");
     }
+    // Цена относится к варианту. Начальный остаток 0 устанавливается схемой таблицы.
     Statement query(db, "INSERT INTO variants(product_id, color, size, price) VALUES (?, ?, ?, ?)");
     query.bind(1, productId);
     query.bind(2, color);
@@ -35,6 +38,7 @@ Id addVariant(sqlite3* db, Id productId, const string& color,
     return sqlite3_last_insert_rowid(db);
 }
 
+// Список категорий используется для выбора фильтра в меню каталога.
 vector<Category> getCategories(sqlite3* db) {
     Statement query(db, "SELECT id, name FROM categories ORDER BY id");
     vector<Category> categories;
@@ -44,6 +48,7 @@ vector<Category> getCategories(sqlite3* db) {
     return categories;
 }
 
+// При фильтре 0 выбираем все категории. LEFT JOIN сохраняет в выдаче модели без вариантов.
 vector<CatalogEntry> getProductsByCategory(sqlite3* db, Id categoryId) {
     Statement query(db, R"sql(
         SELECT p.id, c.name, p.model, v.id, v.color, v.size, v.price, v.stock

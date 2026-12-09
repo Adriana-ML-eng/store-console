@@ -8,6 +8,7 @@
 using namespace std;
 
 namespace {
+// Пользователь указывает число единиц, а направление движения задаёт операция.
 void requireQuantity(Quantity quantity) {
     if (quantity <= 0) {
         throw invalid_argument("Количество должно быть больше нуля.");
@@ -16,6 +17,7 @@ void requireQuantity(Quantity quantity) {
 
 bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
                  Id orderId = 0) {
+    // Проверяем границы до сложения, чтобы избежать отрицательного остатка и переполнения.
     const Quantity before = getStock(db, variantId);
     if (delta < -before) {
         return false;
@@ -31,6 +33,7 @@ bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
     update.bind(2, variantId);
     update.execute();
 
+    // NULLIF сохраняет пустую ссылку на заказ для прихода и ручного списания.
     Statement insert(db, R"sql(
         INSERT INTO stock_movements(variant_id, order_id, kind, delta, stock_before, stock_after)
         VALUES (?, NULLIF(?, 0), ?, ?, ?, ?)
@@ -46,6 +49,7 @@ bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
 }
 } // namespace
 
+// Приход одновременно пополняет вариант и оставляет запись в журнале.
 bool receiveStock(sqlite3* db, Id variantId, Quantity quantity) {
     requireQuantity(quantity);
     Transaction transaction(db);
@@ -54,6 +58,7 @@ bool receiveStock(sqlite3* db, Id variantId, Quantity quantity) {
     return true;
 }
 
+// При нехватке товара выходим до фиксации: остаток и журнал сохраняют прежние значения.
 bool writeOffStock(sqlite3* db, Id variantId, Quantity quantity) {
     requireQuantity(quantity);
     Transaction transaction(db);
@@ -69,6 +74,7 @@ void recordSale(sqlite3* db, Id orderId, Id variantId, Quantity quantity) {
     if (orderId <= 0) {
         throw invalid_argument("Укажите номер покупки.");
     }
+    // Покупка управляет общей транзакцией: отдельная фиксация продажи здесь нарушила бы откат корзины.
     if (sqlite3_txn_state(db, "main") != SQLITE_TXN_WRITE) {
         throw logic_error("Расход по покупке требует транзакции записи.");
     }
@@ -78,6 +84,7 @@ void recordSale(sqlite3* db, Id orderId, Id variantId, Quantity quantity) {
     }
 }
 
+// Отсутствующий вариант — ошибка; существующий вариант может иметь нулевой остаток.
 Quantity getStock(sqlite3* db, Id variantId) {
     Statement query(db, "SELECT stock FROM variants WHERE id = ?");
     query.bind(1, variantId);
@@ -87,6 +94,7 @@ Quantity getStock(sqlite3* db, Id variantId) {
     return query.integer(0);
 }
 
+// Ноль включает все варианты. Порядок записей журнала определяется их ID.
 vector<StockMovement> getStockMovements(sqlite3* db, Id variantId) {
     Statement query(db, R"sql(
         SELECT variant_id, order_id, created_at, kind, delta, stock_before, stock_after

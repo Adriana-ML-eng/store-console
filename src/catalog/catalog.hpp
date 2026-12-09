@@ -11,6 +11,7 @@ struct Category {
     std::string name;
 };
 
+// Одна строка каталога соответствует варианту. У модели без вариантов variantId равен 0.
 struct CatalogEntry {
     Id productId;
     std::string category;

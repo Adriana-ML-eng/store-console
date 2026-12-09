@@ -15,6 +15,7 @@
 using namespace std;
 
 namespace {
+// Окончание ввода завершает весь сеанс, в том числе при незаполненной корзине.
 struct EndOfInput {};
 
 string readText(const char* prompt) {
@@ -23,6 +24,7 @@ string readText(const char* prompt) {
     if (!getline(cin, input)) {
         throw EndOfInput{};
     }
+    // Убираем пробелы только по краям: имя покупателя или модели может состоять из нескольких слов.
     const auto first = input.find_first_not_of(" \t\r");
     if (first == string::npos) {
         throw invalid_argument("Введите значение.");
@@ -35,6 +37,7 @@ int64_t parseNumber(string_view input) {
         throw invalid_argument("Введите целое неотрицательное число.");
     }
     int64_t value = 0;
+    // Проверяем также конец строки, чтобы ввод вроде «10шт» не превратился в число 10.
     const auto result = from_chars(input.data(), input.data() + input.size(), value);
     if (result.ec != errc{} || result.ptr != input.data() + input.size()) {
         throw invalid_argument("Введите целое неотрицательное число.");
@@ -50,6 +53,7 @@ Money readPrice() {
     const string input = readText("Цена в рублях (например, 350,50): ");
     const auto separator = input.find_first_of(",.");
     const Money rubles = parseNumber(string_view(input).substr(0, separator));
+    // Разбираем дробную часть как целое число: 350,5 и 350,50 дают одинаковую цену.
     Money kopecks = 0;
     if (separator != string::npos) {
         const auto fraction = string_view(input).substr(separator + 1);
@@ -76,6 +80,7 @@ void showCatalog(sqlite3* db) {
     }
     for (const CatalogEntry& entry : catalog) {
         cout << "Модель №" << entry.productId << " · " << entry.category << " · " << entry.model;
+        // Модель уже может существовать в каталоге, даже если ей ещё не добавили варианты.
         if (entry.variantId == 0) {
             cout << " · без вариантов\n";
         } else {
@@ -85,6 +90,7 @@ void showCatalog(sqlite3* db) {
     }
 }
 
+// Номер из списка понадобится для оформления покупки и поиска её в истории.
 void showCustomers(sqlite3* db) {
     const auto customers = getCustomers(db);
     if (customers.empty()) {
@@ -100,6 +106,7 @@ void showMovements(sqlite3* db) {
     if (movements.empty()) {
         cout << "Движений товара пока нет.\n";
     }
+    // Ручные движения показываем без номера заказа; у продажи есть связь с покупкой.
     for (const StockMovement& movement : movements) {
         const char* kind = movement.kind == "receipt" ? "Приход" :
                            movement.kind == "write_off" ? "Списание" : "Продажа";
@@ -113,6 +120,7 @@ void showMovements(sqlite3* db) {
     }
 }
 
+// Общий путь для нового и повторного чека: результат записи файла не меняет заказ.
 void showAndSaveReceipt(sqlite3* db, Id orderId) {
     const auto path = filesystem::path("receipts") / ("receipt_" + to_string(orderId) + ".txt");
     if (saveReceipt(db, orderId, path, &cout)) {
@@ -124,6 +132,7 @@ void showAndSaveReceipt(sqlite3* db, Id orderId) {
 
 void checkout(sqlite3* db) {
     const Id customerId = readNumber("Номер покупателя: ");
+    // Корзина живёт в памяти до завершения ввода. Ноль вместо номера варианта подтверждает её.
     vector<CartItem> cart;
     for (;;) {
         const Id variantId = readNumber("Номер варианта (0 — оформить корзину): ");
@@ -138,6 +147,7 @@ void checkout(sqlite3* db) {
     showAndSaveReceipt(db, orderId);
 }
 
+// Сначала находим покупки одного клиента, затем выводим дату и сумму каждой.
 void showHistory(sqlite3* db) {
     const auto orders = getCustomerOrders(db, readNumber("Номер покупателя: "));
     if (orders.empty()) {
@@ -169,6 +179,7 @@ void showMenu() {
 )";
 }
 
+// Меню собирает параметры, а проверки и запись данных выполняет соответствующий модуль.
 void runCommand(sqlite3* db, int64_t choice) {
     switch (choice) {
         case 1: {
@@ -244,6 +255,7 @@ void runCommand(sqlite3* db, int64_t choice) {
 
 int main() {
     try {
+        // Одно подключение обслуживает все команды и закрывается при любом выходе из main.
         const unique_ptr<sqlite3, decltype(&closeDatabase)> db(openDatabase("shop.db"), closeDatabase);
         for (;;) {
             showMenu();
@@ -254,6 +266,7 @@ int main() {
                 }
                 runCommand(db.get(), choice);
             } catch (const exception& error) {
+                // Ошибка одной команды позволяет вернуться к выбору действия.
                 cerr << "Ошибка: " << error.what() << '\n';
             }
         }

@@ -42,6 +42,7 @@ bool saveText(const filesystem::path& path, const string& content) {
 
 void printTable(ostream& out, sqlite3* db, const char* name, const char* sql) {
     Statement query(db, sql);
+    // Заголовок строится по полям SELECT, включая их имена после AS.
     const int columns = query.columnCount();
     out << '[' << name << ": ";
     for (int column = 0; column < columns; ++column) {
@@ -51,6 +52,7 @@ void printTable(ostream& out, sqlite3* db, const char* name, const char* sql) {
         out << query.columnName(column);
     }
     out << "]\n";
+    // Текст заключаем в кавычки и экранируем, числовые поля сохраняем в исходных единицах.
     while (query.next()) {
         for (int column = 0; column < columns; ++column) {
             if (column > 0) {
@@ -68,12 +70,14 @@ void printTable(ostream& out, sqlite3* db, const char* name, const char* sql) {
 }
 } // namespace
 
+// Остаток от деления — копейки; сохраняем две цифры, даже если их меньше десяти.
 string formatMoney(Money amount) {
     ostringstream result;
     result << amount / 100 << ',' << setfill('0') << setw(2) << amount % 100 << " ₽";
     return result.str();
 }
 
+// Используем данные завершённой покупки, чтобы поздние поставки не изменили остатки в чеке.
 void writeReceipt(ostream& out, sqlite3* db, Id orderId) {
     const Order order = getOrder(db, orderId);
     out << "Чек покупки №" << order.id << '\n'
@@ -91,6 +95,7 @@ void writeReceipt(ostream& out, sqlite3* db, Id orderId) {
 bool saveReceipt(sqlite3* db, Id orderId, const filesystem::path& path, ostream* display) {
     ostringstream receipt;
     writeReceipt(receipt, db, orderId);
+    // На экран и в файл отправляется один и тот же подготовленный текст.
     const string text = receipt.str();
     if (display) {
         *display << text;
@@ -119,6 +124,7 @@ bool exportShop(sqlite3* db, const filesystem::path& path) {
                stock_before AS before, stock_after AS after, created_at
         FROM stock_movements ORDER BY id
     )sql");
+    // Снимок целиком собран в памяти: завершаем чтение базы до записи на диск.
     snapshot.commit();
     return saveText(path, exportText.str());
 }

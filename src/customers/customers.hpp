@@ -6,6 +6,7 @@
 
 struct sqlite3;
 
+// ID покупателя связывает запись с заказами; имя и почта используются для выбора в меню.
 struct Customer {
     Id id;
     std::string name;

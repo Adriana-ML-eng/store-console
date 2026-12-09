@@ -6,6 +6,7 @@
 using namespace std;
 
 namespace {
+// Схема создаётся при первом запуске. Повторное открытие существующей базы сохраняет её данные.
 constexpr char schema[] = R"sql(
 CREATE TABLE IF NOT EXISTS categories (
     id INTEGER PRIMARY KEY,
@@ -78,8 +79,10 @@ sqlite3* openDatabase(const string& path) {
             throw runtime_error("Не удалось открыть базу данных.");
         }
         check(db, result);
+        // Даём другому процессу завершить запись и включаем внешние ключи для этого подключения.
         check(db, sqlite3_busy_timeout(db, 5000));
         executeSql(db, "PRAGMA foreign_keys = ON");
+        // Создание таблиц и индексов завершается целиком или откатывается при ошибке.
         Transaction transaction(db);
         executeSql(db, schema);
         transaction.commit();
@@ -98,6 +101,7 @@ void executeSql(sqlite3* db, const char* sql) {
     check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
 }
 
+// Подготовленный запрос владеет ресурсом SQLite до вызова деструктора Statement.
 Statement::Statement(sqlite3* db, const char* sql) {
     check(db, sqlite3_prepare_v2(db, sql, -1, &statement_, nullptr));
 }
@@ -110,11 +114,13 @@ void Statement::bind(int index, int64_t value) {
     check(sqlite3_db_handle(statement_), sqlite3_bind_int64(statement_, index, value));
 }
 
+// SQLITE_TRANSIENT просит SQLite скопировать строку: вызывающий код может освободить её раньше запроса.
 void Statement::bind(int index, const string& value) {
     check(sqlite3_db_handle(statement_),
           sqlite3_bind_text64(statement_, index, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
 }
 
+// ROW означает очередную строку, DONE — конец результата; остальные коды сообщают об ошибке.
 bool Statement::next() {
     const int result = sqlite3_step(statement_);
     if (result == SQLITE_ROW) {
@@ -132,6 +138,7 @@ void Statement::execute() {
     }
 }
 
+// Метаданные результата нужны выгрузке, чтобы записать имена полей и правильно оформить текст.
 int Statement::columnCount() const {
     return sqlite3_column_count(statement_);
 }
@@ -154,10 +161,12 @@ string Statement::text(int column) const {
                                sqlite3_column_bytes(statement_, column)) : string{};
 }
 
+// Для записи заранее занимаем блокировку, для чтения достаточно обычного BEGIN.
 Transaction::Transaction(sqlite3* db, bool write) : db_(db) {
     executeSql(db_, write ? "BEGIN IMMEDIATE" : "BEGIN");
 }
 
+// При исключении или раннем выходе commit не вызван: отменяем промежуточные записи.
 Transaction::~Transaction() {
     if (active_) {
         sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);

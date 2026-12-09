@@ -7,6 +7,7 @@
 
 #include "input.hpp"
 #include "menu.hpp"
+#include "register.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -196,6 +197,13 @@ void checkout(sqlite3* db) {
         return;
     }
 
+    if (hasInteractiveMenu()) {
+        const auto orderId = registerSale(db, customers, catalog);
+        if (!orderId) throw BackToMenu{};
+        cout << "\nПокупка №" << *orderId << " оформлена.\n";
+        showAndSaveReceipt(db, *orderId);
+        return;
+    }
     cout << "1. Выберите покупателя\n";
     for (const auto& customer : customers) {
         cout << "   " << customer.id << "  " << customer.name << " · " << customer.email << '\n';
@@ -369,9 +377,15 @@ void runCommand(sqlite3* db, int64_t choice) {
             showHistory(db);
             break;
         case 12: {
-            const auto recent = getRecentReceipts(db);
+            const auto recent = getRecentReceipts(db, hasInteractiveMenu() ? -1 : 8);
             if (recent.empty()) {
                 cout << "Чеков пока нет. Чтобы оформить первую продажу, введите 10.\n";
+                break;
+            }
+            if (hasInteractiveMenu()) {
+                const auto id = chooseReceipt(recent);
+                if (!id) throw BackToMenu{};
+                showAndSaveReceipt(db, *id);
                 break;
             }
             cout << "\nПОСЛЕДНИЕ ЧЕКИ\n";

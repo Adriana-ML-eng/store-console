@@ -41,7 +41,7 @@ void requireCustomer(sqlite3* db, Id customerId) {
 }
 } // namespace
 
-Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
+Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart, optional<Money> expectedTotal) {
     const auto quantities = combineCart(cart);
     Transaction transaction(db);
     // Проверяем номер клиента до записи шапки заказа.
@@ -69,7 +69,10 @@ Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
         recordSale(db, orderId, variantId, quantity);
     }
     // До фиксации проверяем, что сумма покупки помещается в тип Money.
-    getOrderTotal(db, orderId);
+    const Money total = getOrderTotal(db, orderId);
+    if (expectedTotal && total != *expectedTotal) {
+        throw runtime_error("Цена изменилась. Откройте продажу заново для проверки суммы.");
+    }
     transaction.commit();
     return orderId;
 }
@@ -152,15 +155,16 @@ vector<OrderSummary> getCustomerOrders(sqlite3* db, Id customerId) {
     return orders;
 }
 
-vector<ReceiptSummary> getRecentReceipts(sqlite3* db) {
+vector<ReceiptSummary> getRecentReceipts(sqlite3* db, int limit) {
     Statement query(db, R"sql(
         SELECT o.id, c.name, o.created_at, SUM(i.quantity * i.unit_price)
-        FROM (SELECT id, customer_id, created_at FROM orders ORDER BY id DESC LIMIT 8) o
+        FROM (SELECT id, customer_id, created_at FROM orders ORDER BY id DESC LIMIT ?) o
         JOIN customers c ON c.id = o.customer_id
         JOIN order_items i ON i.order_id = o.id
         GROUP BY o.id, c.name, o.created_at
         ORDER BY o.id DESC
     )sql");
+    query.bind(1, limit);
     vector<ReceiptSummary> receipts;
     while (query.next()) {
         receipts.push_back({query.integer(0), query.text(1), query.text(2), query.integer(3)});

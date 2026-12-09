@@ -2,6 +2,7 @@
 
 #include "../types.hpp"
 #include <string>
+#include <optional>
 #include <vector>
 
 struct sqlite3;
@@ -41,8 +42,9 @@ struct ReceiptSummary {
     Money total;
 };
 
-std::vector<ReceiptSummary> getRecentReceipts(sqlite3* db);
-Id createOrder(sqlite3* db, Id customerId, const std::vector<CartItem>& cart);
+std::vector<ReceiptSummary> getRecentReceipts(sqlite3* db, int limit = 8);
+Id createOrder(sqlite3* db, Id customerId, const std::vector<CartItem>& cart,
+               std::optional<Money> expectedTotal = std::nullopt);
 Money getOrderTotal(sqlite3* db, Id orderId);
 std::vector<OrderSummary> getCustomerOrders(sqlite3* db, Id customerId);
 Order getOrder(sqlite3* db, Id orderId);

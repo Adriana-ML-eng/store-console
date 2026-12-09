@@ -15,11 +15,13 @@ class Statement {
 public:
     Statement(sqlite3* db, const char* sql);
     ~Statement();
+    // Запрос имеет одного владельца: копия могла бы дважды освободить один указатель SQLite.
     Statement(const Statement&) = delete;
     Statement& operator=(const Statement&) = delete;
 
     void bind(int index, std::int64_t value);
     void bind(int index, const std::string& value);
+    // true — доступна очередная строка SELECT; false — выборка закончилась.
     bool next();
     void execute();
     int columnCount() const;
@@ -43,5 +45,6 @@ public:
 
 private:
     sqlite3* db_;
+    // Деструктору нужен этот признак, чтобы откатывать только незавершённую транзакцию.
     bool active_ = true;
 };

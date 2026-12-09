@@ -19,16 +19,19 @@ bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
                  Id orderId = 0) {
     // Проверяем границы до сложения, чтобы избежать отрицательного остатка и переполнения.
     const Quantity before = getStock(db, variantId);
+    // При остатке 8 расход −9 отклоняется здесь, до изменения базы. Расход −8 допустим.
     if (delta < -before) {
         return false;
     }
     if (delta > numeric_limits<Quantity>::max() - before) {
         throw overflow_error("Остаток слишком велик.");
     }
+    // Например, при before = 10 и delta = −2 получаем after = 8. Эти три числа останутся в журнале.
     const Quantity after = before + delta;
 
     // Остаток и запись журнала меняются в одной транзакции.
     Statement update(db, "UPDATE variants SET stock = ? WHERE id = ?");
+    // Первый параметр UPDATE — новый остаток, второй ограничивает изменение одним вариантом.
     update.bind(1, after);
     update.bind(2, variantId);
     update.execute();
@@ -40,6 +43,7 @@ bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
     )sql");
     insert.bind(1, variantId);
     insert.bind(2, orderId);
+    // В журнал записываем причину движения и его знак. Позже по этим полям можно отличить продажу от списания.
     insert.bind(3, kind);
     insert.bind(4, delta);
     insert.bind(5, before);
@@ -62,6 +66,7 @@ bool receiveStock(sqlite3* db, Id variantId, Quantity quantity) {
 bool writeOffStock(sqlite3* db, Id variantId, Quantity quantity) {
     requireQuantity(quantity);
     Transaction transaction(db);
+    // Минус превращает введённые пользователем 2 штуки в изменение −2. false передаёт отказ в меню.
     if (!changeStock(db, variantId, -quantity, "write_off")) {
         return false;
     }
@@ -71,6 +76,7 @@ bool writeOffStock(sqlite3* db, Id variantId, Quantity quantity) {
 
 void recordSale(sqlite3* db, Id orderId, Id variantId, Quantity quantity) {
     requireQuantity(quantity);
+    // Для продажи нужен уже созданный заказ: его номер появится в журнале и свяжет расход с чеком.
     if (orderId <= 0) {
         throw invalid_argument("Укажите номер покупки.");
     }
@@ -103,6 +109,7 @@ vector<StockMovement> getStockMovements(sqlite3* db, Id variantId) {
     query.bind(1, variantId);
     vector<StockMovement> movements;
     while (query.next()) {
+        // Копируем выбранную строку до следующего next(). Для ручной операции пустой order_id читается как 0.
         movements.push_back({query.integer(0), query.integer(1), query.text(2), query.text(3),
                              query.integer(4), query.integer(5), query.integer(6)});
     }

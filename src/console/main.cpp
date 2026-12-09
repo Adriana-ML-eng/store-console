@@ -18,6 +18,7 @@ namespace {
 // Окончание ввода завершает весь сеанс, в том числе при незаполненной корзине.
 struct EndOfInput {};
 
+// getline читает всю строку, поэтому имя «Анна Иванова» остаётся одним ответом.
 string readText(const char* prompt) {
     cout << prompt;
     string input;
@@ -26,6 +27,7 @@ string readText(const char* prompt) {
     }
     // Убираем пробелы только по краям: имя покупателя или модели может состоять из нескольких слов.
     const auto first = input.find_first_not_of(" \t\r");
+    // npos означает, что поиск дошёл до конца строки. Такой ответ состоял только из пробелов.
     if (first == string::npos) {
         throw invalid_argument("Введите значение.");
     }
@@ -62,6 +64,7 @@ Money readPrice() {
         }
         kopecks = parseNumber(fraction) * (fraction.size() == 1 ? 10 : 1);
     }
+    // Цена хранится в копейках. Проверка гарантирует, что умножение рублей на 100 поместится в Money.
     if (rubles > (numeric_limits<Money>::max() - kopecks) / 100) {
         throw overflow_error("Цена слишком велика.");
     }
@@ -73,6 +76,7 @@ void showCatalog(sqlite3* db) {
     for (const Category& category : getCategories(db)) {
         cout << "№" << category.id << " · " << category.name << '\n';
     }
+    // Номер здесь выбирает фильтр списка. Для покупки дальше понадобится номер варианта из этого списка.
     const Id categoryId = readNumber("Номер категории (0 — все): ");
     const auto catalog = getProductsByCategory(db, categoryId);
     if (catalog.empty()) {
@@ -139,9 +143,11 @@ void checkout(sqlite3* db) {
         if (variantId == 0) {
             break;
         }
+        // Одна пара значений образует CartItem. Повторный выбор того же варианта обработает модуль заказов.
         cart.push_back({variantId, readNumber("Количество: ")});
     }
 
+    // Успешный возврат ID означает, что заказ уже сохранён. Теперь по этому ID можно сформировать чек.
     const Id orderId = createOrder(db, customerId, cart);
     cout << "Покупка №" << orderId << " оформлена.\n";
     showAndSaveReceipt(db, orderId);
@@ -213,6 +219,7 @@ void runCommand(sqlite3* db, int64_t choice) {
         case 6:
             showCustomers(db);
             break;
+        // У прихода и списания одинаковые вопросы. Номер команды определяет, прибавить количество или вычесть.
         case 7:
         case 8: {
             const Id variantId = readNumber("Номер варианта: ");
@@ -264,12 +271,14 @@ int main() {
                 if (choice == 0) {
                     return 0;
                 }
+                // get() передаёт указатель на открытое соединение. Владельцем соединения остаётся main.
                 runCommand(db.get(), choice);
             } catch (const exception& error) {
                 // Ошибка одной команды позволяет вернуться к выбору действия.
                 cerr << "Ошибка: " << error.what() << '\n';
             }
         }
+    // Сюда попадаем и при окончании ввода во время покупки: незавершённая корзина была только в памяти.
     } catch (const EndOfInput&) {
         return 0;
     } catch (const exception& error) {

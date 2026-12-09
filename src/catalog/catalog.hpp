@@ -13,13 +13,17 @@ struct Category {
 
 // Одна строка каталога соответствует варианту. У модели без вариантов variantId равен 0.
 struct CatalogEntry {
+    // Общий номер модели для всех её цветов и размеров.
     Id productId;
     std::string category;
     std::string model;
+    // По этому номеру корзина и склад выбирают конкретное исполнение модели.
     Id variantId;
     std::string color;
     std::string size;
+    // Стоимость одной единицы в копейках.
     Money price;
+    // Число единиц данного варианта на складе.
     Quantity stock;
 };
 

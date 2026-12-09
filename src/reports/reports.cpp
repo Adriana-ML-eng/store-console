@@ -13,6 +13,7 @@ namespace {
 bool saveText(const filesystem::path& path, const string& content) {
     namespace fs = filesystem;
     error_code error;
+    // У чека путь содержит receipts/, а у shop.txt родительская папка в пути не указана.
     if (path.has_parent_path()) {
         fs::create_directories(path.parent_path(), error);
         if (error) {
@@ -23,16 +24,19 @@ bool saveText(const filesystem::path& path, const string& content) {
     // Резервируем временную папку рядом с файлом, чтобы запись оставалась атомарной.
     auto staging = path;
     staging += ".tmp";
+    // Если временная папка уже занята, завершаем попытку, чтобы два процесса не писали в один файл.
     if (!fs::create_directory(staging, error)) {
         return false;
     }
     const auto temporary = staging / "content";
     ofstream out(temporary, ios::binary);
     out << content;
+    // Закрытие дописывает буфер на диск. Проверка потока ниже учитывает ошибку этой последней записи.
     out.close();
     if (out) {
         fs::rename(temporary, path, error);
     }
+    // Запоминаем исход сохранения до уборки временных файлов: у уборки собственный код ошибки.
     const bool saved = out && !error;
     error_code cleanupError;
     fs::remove(temporary, cleanupError);
@@ -89,6 +93,7 @@ void writeReceipt(ostream& out, sqlite3* db, Id orderId) {
             << " = " << formatMoney(lineTotal(line)) << '\n'
             << "Остаток до → после: " << line.stockBefore << " → " << line.stockAfter << " шт.\n\n";
     }
+    // Итог сначала вычисляется в копейках; formatMoney добавляет запятую и знак рубля только при выводе.
     out << "Итого: " << formatMoney(orderTotal(order)) << '\n';
 }
 
@@ -97,6 +102,7 @@ bool saveReceipt(sqlite3* db, Id orderId, const filesystem::path& path, ostream*
     writeReceipt(receipt, db, orderId);
     // На экран и в файл отправляется один и тот же подготовленный текст.
     const string text = receipt.str();
+    // При вызове из меню display указывает на cout. Можно передать nullptr, чтобы сохранить чек только в файл.
     if (display) {
         *display << text;
     }
@@ -119,6 +125,7 @@ bool exportShop(sqlite3* db, const filesystem::path& path) {
         SELECT order_id, variant_id, quantity, unit_price AS unit_price_kopecks
         FROM order_items ORDER BY order_id, variant_id
     )sql");
+    // В файле для ручных движений пишем номер заказа 0. В самой базе ссылка по-прежнему хранится как NULL.
     printTable(exportText, db, "stock_movements", R"sql(
         SELECT id, variant_id, coalesce(order_id, 0) AS order_id_or_0, kind, delta,
                stock_before AS before, stock_after AS after, created_at

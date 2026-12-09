@@ -13,7 +13,9 @@ struct OrderLine {
     std::string color;
     std::string size;
     Quantity quantity;
+    // Цена за одну единицу, скопированная в позицию в момент оформления.
     Money unitPrice;
+    // Сколько единиц этого варианта было непосредственно перед продажей.
     Quantity stockBefore;
     Quantity stockAfter;
 };
@@ -22,6 +24,7 @@ struct Order {
     Id id;
     std::string date;
     std::string customer;
+    // Один заказ объединяет все его позиции, даже если покупатель выбрал разные модели.
     std::vector<OrderLine> lines;
 };
 

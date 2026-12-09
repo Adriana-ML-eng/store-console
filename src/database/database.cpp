@@ -64,6 +64,7 @@ CREATE INDEX IF NOT EXISTS orders_by_customer ON orders(customer_id, id);
 CREATE INDEX IF NOT EXISTS movements_by_variant ON stock_movements(variant_id, id);
 )sql";
 
+// Низкоуровневые вызовы SQLite возвращают числовые коды. Здесь ошибка становится исключением с текстом для меню.
 void check(sqlite3* db, int result) {
     if (result != SQLITE_OK) {
         throw runtime_error(string("SQLite: ") + sqlite3_errmsg(db));
@@ -73,6 +74,7 @@ void check(sqlite3* db, int result) {
 
 sqlite3* openDatabase(const string& path) {
     sqlite3* db = nullptr;
+    // SQLite запишет адрес соединения в db через параметр &db; result отдельно сообщает исход открытия.
     const int result = sqlite3_open(path.c_str(), &db);
     try {
         if (!db) {
@@ -87,6 +89,7 @@ sqlite3* openDatabase(const string& path) {
         executeSql(db, schema);
         transaction.commit();
         return db;
+    // Соединение могло открыться до сбоя настройки или создания таблиц. Освобождаем его и передаём ошибку выше.
     } catch (...) {
         closeDatabase(db);
         throw;
@@ -107,10 +110,12 @@ Statement::Statement(sqlite3* db, const char* sql) {
 }
 
 Statement::~Statement() {
+    // Деструктор вызывается и при обычном выходе, и при исключении. SQLite может освободить память запроса.
     sqlite3_finalize(statement_);
 }
 
 void Statement::bind(int index, int64_t value) {
+    // index обозначает место параметра в SQL (первое — 1), value содержит само число.
     check(sqlite3_db_handle(statement_), sqlite3_bind_int64(statement_, index, value));
 }
 
@@ -133,6 +138,7 @@ bool Statement::next() {
 }
 
 void Statement::execute() {
+    // execute предназначен для команд записи без результата. Появление строки означает неверный способ вызова.
     if (next()) {
         throw logic_error("SQL-команда вернула строки вместо выполнения записи.");
     }
@@ -156,6 +162,7 @@ int64_t Statement::integer(int column) const {
 }
 
 string Statement::text(int column) const {
+    // SQLite владеет этим указателем. Создаём свою строку, пока результат запроса ещё доступен.
     const auto* value = sqlite3_column_text(statement_, column);
     return value ? string(reinterpret_cast<const char*>(value),
                                sqlite3_column_bytes(statement_, column)) : string{};
@@ -175,5 +182,6 @@ Transaction::~Transaction() {
 
 void Transaction::commit() {
     executeSql(db_, "COMMIT");
+    // До этой строки доходим после успешного COMMIT. При выходе деструктор увидит, что откат уже не требуется.
     active_ = false;
 }

@@ -6,12 +6,14 @@
 #include "../stock/stock.hpp"
 
 #include "input.hpp"
+#include "menu.hpp"
 
 #include <algorithm>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <sstream>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -165,7 +167,16 @@ void showMovements(sqlite3* db) {
 // Общий путь для нового и повторного чека: результат записи файла не меняет заказ.
 void showAndSaveReceipt(sqlite3* db, Id orderId) {
     const auto path = filesystem::path("receipts") / ("receipt_" + to_string(orderId) + ".txt");
-    if (saveReceipt(db, orderId, path, &cout)) {
+    ostringstream preview;
+    const bool saved = saveReceipt(db, orderId, path, &preview);
+    const string receipt = preview.str();
+    const auto total = receipt.rfind("\nИтого:");
+    if (total == string::npos) {
+        cout << receipt;
+    } else {
+        cout << receipt.substr(0, total + 1) << highlight() << receipt.substr(total + 1) << endHighlight();
+    }
+    if (saved) {
         cout << "Чек сохранён в " << path.generic_string() << '\n';
     } else {
         cout << "Не удалось записать чек. Его можно сохранить повторно через пункт 12.\n";
@@ -234,7 +245,7 @@ void checkout(sqlite3* db) {
         cart.push_back({id, quantity});
         total += quantity * item->price;
         cout << "Добавлено: " << item->model << " × " << quantity << ". В корзине на "
-             << formatMoney(total) << ".\n";
+             << highlight() << formatMoney(total) << endHighlight() << ".\n";
     }
 
     const Id orderId = createOrder(db, customerId, cart);
@@ -391,28 +402,41 @@ int main() {
     try {
         // Одно подключение обслуживает все команды и закрывается при любом выходе из main.
         const unique_ptr<sqlite3, decltype(&closeDatabase)> db(openDatabase("shop.db"), closeDatabase);
-        showMenu();
-        if (getCategories(db.get()).empty()) {
-            cout << "\nКаталог пока пуст. Начните с 1 — создать категорию.\n";
+        const bool interactive = hasInteractiveMenu();
+        if (!interactive) {
+            showMenu();
+            if (getCategories(db.get()).empty()) {
+                cout << "\nКаталог пока пуст. Начните с 1 — создать категорию.\n";
+            }
         }
         for (;;) {
             try {
-                const string command = readText("\nEnter — продажа · ? — меню · номер действия > ", true);
-                if (command == "?") {
-                    showAllActions();
-                    continue;
+                int64_t choice;
+                if (interactive) {
+                    choice = chooseAction(getCategories(db.get()).empty());
+                } else {
+                    const string command = readText("\nEnter — продажа · ? — меню · номер действия > ", true);
+                    if (command == "?") {
+                        showAllActions();
+                        continue;
+                    }
+                    choice = command.empty() ? 10 : parseNumber(command);
                 }
-                const auto choice = command.empty() ? 10 : parseNumber(command);
                 if (choice == 0) {
                     return 0;
                 }
                 // get() передаёт указатель на открытое соединение. Владельцем соединения остаётся main.
                 runCommand(db.get(), choice);
             } catch (const BackToMenu&) {
-                showMenu();
+                if (!interactive) showMenu();
+                continue;
             } catch (const exception& error) {
                 // Ошибка одной команды позволяет вернуться к выбору действия.
                 cerr << "Ошибка: " << error.what() << '\n';
+            }
+            if (interactive) {
+                cout << "\nНажмите Enter, чтобы вернуться в меню." << flush;
+                readLine();
             }
         }
     // Сюда попадаем и при окончании ввода во время покупки: незавершённая корзина была только в памяти.

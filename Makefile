@@ -6,6 +6,9 @@ PYTHON ?= python3
 SOURCES := $(wildcard src/*/*.cpp)
 OBJECTS := $(patsubst src/%.cpp,build/%.o,$(SOURCES))
 TARGET := build/store-console
+ifeq ($(OS),Windows_NT)
+TARGET := build/store-console.exe
+endif
 
 .PHONY: all clean test
 all: $(TARGET)

@@ -99,6 +99,21 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT price FROM variants WHERE id > 2 ORDER BY id"),
                          [(35050,), (35050,), (35050,)])
 
+    def test_guided_sale_and_cancel(self):
+        before = self.snapshot()
+        screen = self.menu("?", "", 99, 1, 23, 1, "два", 2, "/")
+        for hint in ("ВСЕ ОПЕРАЦИИ", "Выберите номер покупателя из списка",
+                     "Анна Иванова", "Такого номера в списке нет", "Введите целое число",
+                     "Лоферы", "на складе 10 шт.", "В корзине на 701,00 ₽"):
+            self.assertIn(hint, screen)
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("Чеков пока нет", self.menu(12))
+        self.assertIn("Покупка №1 оформлена", self.menu("", 1, 1, 2, 0))
+        choices = self.menu(12, "/")
+        self.assertIn("ПОСЛЕДНИЕ ЧЕКИ", choices)
+        self.assertIn("Анна Иванова", choices)
+        self.assertIn("701,00 ₽", choices)
+
     def test_write_off_stock(self):
         before = self.snapshot()
         self.assertIn("Недостаточно товара", self.menu(8, 1, 11))

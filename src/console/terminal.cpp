@@ -16,7 +16,7 @@
 
 using namespace std;
 
-enum Key { up = -10, down, leftKey, rightKey, back, quit, ignore };
+enum Key { up = -10, down, leftKey, rightKey, back, quit, unknownKey };
 struct ScreenSize { int columns, rows; };
 
 class MenuScreen {
@@ -101,12 +101,12 @@ static int readKey() {
     clearerr(stdin); // Истечение таймера у getchar выглядит как конец ввода.
     if (tcsetattr(keyboard, TCSANOW, &normal) != 0) return quit;
     if (prefix == EOF) return back;
-    if (prefix != '[' && prefix != 'O') return ignore;
+    if (prefix != '[' && prefix != 'O') return unknownKey;
     if (ch == 'A') return up;
     if (ch == 'B') return down;
     if (ch == 'C') return rightKey;
     if (ch == 'D') return leftKey;
-    return ignore;
+    return unknownKey;
 #endif
 }
 

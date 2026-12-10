@@ -108,7 +108,7 @@ void drawSale(const Customer& buyer, const vector<CatalogEntry>& products, const
         return string(i == sel.line && sel.focus == Focus::cart ? "▸ " : "  ")
                + to_string(quantity) + " × " + formatMoney(products[index].price) + "  " + itemName(products[index]);
     };
-    cout << "\033[H\033[2J  " << highlight() << "КАССА" << endHighlight() << "   /   Новая продажа\n  "
+    cout << "\033[H\033[2J  " << highlight() << "GUCCI  /  КАССА" << endHighlight() << "   /   Новая продажа\n  "
          << cell("Покупатель: " + buyer.name, width) << "\n\n  " << cell(sel.focus == Focus::catalog ? "▸ ТОВАРЫ" : "ТОВАРЫ", leftWidth);
     if (wide) cout << " │ " << (sel.focus == Focus::cart ? "▸ КОРЗИНА" : "КОРЗИНА");
     cout << '\n';
@@ -139,13 +139,20 @@ void drawSale(const Customer& buyer, const vector<CatalogEntry>& products, const
 }
 } // namespace
 
-optional<Id> registerSale(sqlite3* db, const vector<Customer>& customers, const vector<CatalogEntry>& catalog) {
+optional<int> chooseSaleCustomer(const vector<Customer>& customers) {
+    MenuScreen screen;
+    if (!screen.active) return nullopt;
+    vector<string> names{"Зарегистрировать нового покупателя"};
+    for (const auto& c : customers) names.push_back(c.name + " · " + c.email);
+    return pick("GUCCI  /  Покупатель", names);
+}
+
+optional<Id> registerSale(sqlite3* db, const vector<Customer>& customers,
+                          const vector<CatalogEntry>& catalog, int buyer) {
     MenuScreen screen;
     if (!screen.active) return nullopt;
     vector<string> names;
     for (const auto& c : customers) names.push_back(c.name + " · " + c.email);
-    auto buyer = pick("Выберите покупателя", names);
-    if (!buyer) return nullopt;
     vector<CatalogEntry> products;
     for (const auto& item : catalog) if (item.variantId != 0) products.push_back(item);
     if (products.empty()) return nullopt;
@@ -157,15 +164,15 @@ optional<Id> registerSale(sqlite3* db, const vector<Customer>& customers, const 
         for (int i = 0; i < static_cast<int>(products.size()); ++i)
             if (basket.quantities[i]) lines.push_back(i);
         sel.line = min(sel.line, max(0, static_cast<int>(lines.size()) - 1));
-        drawSale(customers[*buyer], products, basket, lines, sel, notice);
+        drawSale(customers[buyer], products, basket, lines, sel, notice);
         const int key = readKey();
         notice.clear();
         if (key == quit || key == 3 || key == 4 || key == 26) return nullopt;
         if (key == back) {
             if (sel.focus != Focus::catalog) { sel.focus = Focus::catalog; continue; }
-            const auto previous = pick("Выберите покупателя", names, *buyer);
+            const auto previous = pick("Выберите покупателя", names, buyer);
             if (!previous) return nullopt;
-            buyer = previous;
+            buyer = *previous;
         } else if (key == '\t') {
             sel.focus = sel.focus == Focus::actions ? Focus::catalog : Focus::actions;
             sel.action = 0;
@@ -175,13 +182,13 @@ optional<Id> registerSale(sqlite3* db, const vector<Customer>& customers, const 
         } else if (sel.focus == Focus::actions && acceptKey(key)) {
             if (sel.action == 2) return nullopt;
             if (sel.action == 1) {
-                if (auto changed = pick("Сменить покупателя", names, *buyer)) buyer = changed;
+                if (auto changed = pick("Сменить покупателя", names, buyer)) buyer = *changed;
             } else if (lines.empty()) {
                 notice = "Добавьте хотя бы один товар.";
             } else {
                 vector<CartItem> cart;
                 for (int i : lines) cart.push_back({products[i].variantId, basket.quantities[i]});
-                return createOrder(db, customers[*buyer].id, cart, basket.total);
+                return createOrder(db, customers[buyer].id, cart, basket.total);
             }
         } else if (sel.focus != Focus::actions) {
             const bool inCart = sel.focus == Focus::cart;

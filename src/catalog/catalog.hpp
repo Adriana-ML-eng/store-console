@@ -6,6 +6,8 @@
 
 struct sqlite3;
 
+void ensureStarterCatalog(sqlite3* db);
+
 struct Category {
     Id id;
     std::string name;

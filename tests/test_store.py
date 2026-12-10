@@ -18,6 +18,9 @@ class StoreTest(unittest.TestCase):
         self.folder = Path(temp.name)
         self.receipt = self.folder / "receipts" / "receipt_1.txt"
         self.export = self.folder / "shop.txt"
+        # Эти сценарии используют свой небольшой каталог с известными ценами и ID.
+        with closing(sqlite3.connect(self.folder / "shop.db")) as db:
+            db.execute("PRAGMA user_version = 1")
         self.menu(1, "Обувь", 2, 1, "Лоферы",
                   3, 1, "Чёрный", "42", "350,50", 3, 1, "Белый", "42", "100",
                   7, 1, 10, 5, "Анна Иванова", "anna@example.com")
@@ -41,6 +44,20 @@ class StoreTest(unittest.TestCase):
     def rows(self, sql):
         with closing(sqlite3.connect(self.folder / "shop.db")) as db:
             return db.execute(sql).fetchall()
+
+    def test_upgrade_preserves_existing_stock_and_receipt(self):
+        self.menu(10, 1, 1, 2, 0)
+        receipt = self.receipt.read_bytes()
+        self.menu(1, "Сумки", 2, 2, "Сумка Jackie", 3, 2, "Бордовый", "Средняя", "123")
+        with closing(sqlite3.connect(self.folder / "shop.db")) as db:
+            db.execute("PRAGMA user_version = 0")
+        self.menu(12, 1)
+        self.assertEqual(self.receipt.read_bytes(), receipt)
+        self.assertEqual(self.rows("SELECT price, stock FROM variants WHERE id IN (1, 3) ORDER BY id"),
+                         [(35050, 8), (12300, 0)])
+        self.assertEqual(self.rows("SELECT count(*) FROM variants"), [(14,)])
+        before = self.snapshot()
+        self.assertEqual(self.snapshot(), before)
 
     def test_purchase_rollback_and_restart(self):
         self.assertIn("Покупка №1 оформлена", self.menu(10, 1, 1, 2, 0))
@@ -121,6 +138,33 @@ class StoreTest(unittest.TestCase):
         self.assertIn("Остаток: 0 шт.", self.menu(8, 1, 10))
         self.assertEqual(self.rows("SELECT delta, stock_after FROM stock_movements ORDER BY id"),
                          [(10, 10), (-10, 0)])
+
+
+class StarterCatalogTest(unittest.TestCase):
+    def test_first_purchase_and_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            def run(answers):
+                result = subprocess.run([PROGRAM], cwd=folder, input=answers, capture_output=True,
+                                        encoding="utf-8", timeout=10, check=True)
+                self.assertEqual(result.stderr, "")
+                return result.stdout
+
+            # Команда продажи на новой базе сразу регистрирует первого покупателя.
+            screen = run("10\nАнна\nanna@example.com\n1\n1\n0\n0\n")
+            self.assertIn("Регистрация покупателя", screen)
+            self.assertIn("Покупка №1 оформлена", screen)
+            run("0\n")
+            with closing(sqlite3.connect(folder / "shop.db")) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM categories").fetchone(), (4,))
+                self.assertEqual(db.execute("SELECT count(*) FROM products").fetchone(), (8,))
+                self.assertEqual(db.execute("SELECT count(*) FROM variants").fetchone(), (12,))
+                self.assertEqual(db.execute("SELECT stock FROM variants WHERE id=1").fetchone(), (2,))
+                self.assertEqual(db.execute("SELECT count(*) FROM stock_movements WHERE kind='receipt'").fetchone(), (12,))
+            receipt = (folder / "receipts/receipt_1.txt").read_text(encoding="utf-8")
+            self.assertIn("Сумка Jackie", receipt)
+            self.assertIn("165000,00 ₽", receipt)
+            self.assertIn("Анна", receipt)
 
 
 if __name__ == "__main__":

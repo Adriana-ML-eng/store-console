@@ -184,13 +184,24 @@ void showAndSaveReceipt(sqlite3* db, Id orderId) {
     }
 }
 
-void checkout(sqlite3* db) {
-    cout << "\nНОВАЯ ПРОДАЖА     / — отменить и вернуться\n\n";
-    const auto customers = getCustomers(db);
-    if (customers.empty()) {
-        cout << "Сначала зарегистрируйте покупателя: введите 5 в главном меню.\n";
-        return;
+Customer registerCustomer(sqlite3* db) {
+    cout << "\nGUCCI  /  Регистрация покупателя\n"
+         << "Введите имя и почту для карточки покупателя. / — в главное меню.\n";
+    const string name = readText("Имя: ");
+    for (;;) {
+        const string email = readText("Электронная почта: ");
+        try {
+            const Id id = addCustomer(db, name, email);
+            cout << "Покупатель №" << id << " зарегистрирован.\n";
+            return {id, name, email};
+        } catch (const domain_error& error) {
+            cout << error.what() << '\n';
+        }
     }
+}
+
+void checkout(sqlite3* db) {
+    auto customers = getCustomers(db);
     const auto catalog = getProductsByCategory(db);
     if (none_of(catalog.begin(), catalog.end(), [](const CatalogEntry& e) { return e.stock > 0; })) {
         cout << "На складе нет товаров для продажи. Добавьте товар через каталог (?), затем оформите приход (7).\n";
@@ -198,26 +209,37 @@ void checkout(sqlite3* db) {
     }
 
     if (hasInteractiveMenu()) {
-        const auto orderId = registerSale(db, customers, catalog);
+        const auto selected = customers.empty() ? optional<int>(0) : chooseSaleCustomer(customers);
+        if (!selected) throw BackToMenu{};
+        int buyer = *selected - 1;
+        if (*selected == 0) {
+            buyer = static_cast<int>(customers.size());
+            customers.push_back(registerCustomer(db));
+        }
+        const auto orderId = registerSale(db, customers, catalog, buyer);
         if (!orderId) throw BackToMenu{};
         cout << "\nПокупка №" << *orderId << " оформлена.\n";
         showAndSaveReceipt(db, *orderId);
         return;
     }
-    cout << "1. Выберите покупателя\n";
-    for (const auto& customer : customers) {
-        cout << "   " << customer.id << "  " << customer.name << " · " << customer.email << '\n';
-    }
     Id customerId;
-    for (;;) {
-        customerId = readNumber("Номер покупателя > ");
-        const auto buyer = find_if(customers.begin(), customers.end(),
-                                   [customerId](const Customer& c) { return c.id == customerId; });
-        if (buyer != customers.end()) {
-            cout << "\n2. Соберите корзину. Покупатель: " << buyer->name << '\n';
-            break;
+    if (customers.empty()) {
+        customerId = registerCustomer(db).id;
+    } else {
+        cout << "1. Выберите покупателя\n";
+        for (const auto& customer : customers) {
+            cout << "   " << customer.id << "  " << customer.name << " · " << customer.email << '\n';
         }
-        cout << "Выберите номер покупателя из списка или введите / для отмены.\n";
+        for (;;) {
+            customerId = readNumber("Номер покупателя > ");
+            const auto buyer = find_if(customers.begin(), customers.end(),
+                                       [customerId](const Customer& c) { return c.id == customerId; });
+            if (buyer != customers.end()) {
+                cout << "\n2. Соберите корзину. Покупатель: " << buyer->name << '\n';
+                break;
+            }
+            cout << "Выберите номер покупателя из списка или введите / для отмены.\n";
+        }
     }
 
     showVariants(catalog);
@@ -340,12 +362,9 @@ void runCommand(sqlite3* db, int64_t choice) {
         case 4:
             showCatalog(db);
             break;
-        case 5: {
-            const string name = readText("Имя: ");
-            const Id id = addCustomer(db, name, readText("Электронная почта: "));
-            cout << "Покупатель №" << id << " зарегистрирован.\n";
+        case 5:
+            registerCustomer(db);
             break;
-        }
         case 6:
             showCustomers(db);
             break;
@@ -416,7 +435,9 @@ int main() {
     try {
         // Одно подключение обслуживает все команды и закрывается при любом выходе из main.
         const unique_ptr<sqlite3, decltype(&closeDatabase)> db(openDatabase("shop.db"), closeDatabase);
+        ensureStarterCatalog(db.get());
         const bool interactive = hasInteractiveMenu();
+        bool welcome = interactive;
         if (!interactive) {
             showMenu();
             if (getCategories(db.get()).empty()) {
@@ -426,7 +447,10 @@ int main() {
         for (;;) {
             try {
                 int64_t choice;
-                if (interactive) {
+                if (welcome) {
+                    welcome = false;
+                    choice = 10;
+                } else if (interactive) {
                     choice = chooseAction(getCategories(db.get()).empty());
                 } else {
                     const string command = readText("\nEnter — продажа · ? — меню · номер действия > ", true);

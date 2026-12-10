@@ -41,7 +41,7 @@ bool useColor() {
 
 void draw(const vector<Action>& items, int selected, bool expanded, bool emptyCatalog,
           const string& digits, const string& message) {
-    cout << "\033[H\033[2J\n  " << highlight() << "МАГАЗИН" << endHighlight()
+    cout << "\033[H\033[2J\n  " << highlight() << "GUCCI" << endHighlight()
          << "   /   " << (expanded ? "Все операции" : "Касса") << "\n"
          << "  ────────────────────────────────────────\n\n";
     const int size = static_cast<int>(items.size());

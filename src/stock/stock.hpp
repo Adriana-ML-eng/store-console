@@ -21,6 +21,8 @@ struct StockMovement {
 };
 
 void receiveStock(sqlite3* db, Id variantId, Quantity quantity);
+// Приход как часть уже открытой транзакции записи.
+void recordReceipt(sqlite3* db, Id variantId, Quantity quantity);
 bool writeOffStock(sqlite3* db, Id variantId, Quantity quantity);
 Quantity getStock(sqlite3* db, Id variantId);
 std::vector<StockMovement> getStockMovements(sqlite3* db, Id variantId = 0);

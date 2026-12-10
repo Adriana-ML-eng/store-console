@@ -55,10 +55,17 @@ bool changeStock(sqlite3* db, Id variantId, Quantity delta, const string& kind,
 
 // Приход одновременно пополняет вариант и оставляет запись в журнале.
 void receiveStock(sqlite3* db, Id variantId, Quantity quantity) {
-    requireQuantity(quantity);
     Transaction transaction(db);
-    changeStock(db, variantId, quantity, "receipt");
+    recordReceipt(db, variantId, quantity);
     transaction.commit();
+}
+
+void recordReceipt(sqlite3* db, Id variantId, Quantity quantity) {
+    requireQuantity(quantity);
+    if (sqlite3_txn_state(db, "main") != SQLITE_TXN_WRITE) {
+        throw logic_error("Приход требует транзакции записи.");
+    }
+    changeStock(db, variantId, quantity, "receipt");
 }
 
 // При нехватке товара выходим до фиксации: остаток и журнал сохраняют прежние значения.

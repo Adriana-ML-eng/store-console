@@ -2,6 +2,7 @@
 #include "../database/database.hpp"
 
 #include <sqlite3.h>
+#include <stdexcept>
 
 using namespace std;
 
@@ -12,7 +13,14 @@ Id addCustomer(sqlite3* db, const string& name, const string& email) {
     query.bind(1, name);
     query.bind(2, email);
     // Именно здесь SQLite проверяет уникальность почты. Исключение прерывает функцию до выдачи ID.
-    query.execute();
+    try {
+        query.execute();
+    } catch (const runtime_error&) {
+        if (sqlite3_extended_errcode(db) == SQLITE_CONSTRAINT_UNIQUE) {
+            throw domain_error("Эта почта уже зарегистрирована. Введите другую или / для возврата.");
+        }
+        throw;
+    }
     return sqlite3_last_insert_rowid(db);
 }
 

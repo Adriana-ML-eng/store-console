@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -161,17 +160,6 @@ Id nextId(const std::vector<Record>& records) {
     }
     return last + 1;
 }
-
-// Пока окно магазина открыто, второе окно в этой папке не сможет менять тот же файл.
-class StoreLock {
-public:
-    StoreLock();
-    ~StoreLock();
-    StoreLock(const StoreLock&) = delete;
-    StoreLock& operator=(const StoreLock&) = delete;
-private:
-    std::FILE* file_;
-};
 
 // Чеки и выгрузка
 std::string formatMoney(Money amount);

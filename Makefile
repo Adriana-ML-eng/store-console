@@ -1,6 +1,5 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wpedantic
-PYTHON ?= python3
 
 SOURCES := $(wildcard src/*/*.cpp)
 OBJECTS := $(patsubst src/%.cpp,build/%.o,$(SOURCES))
@@ -9,7 +8,7 @@ ifeq ($(OS),Windows_NT)
 TARGET := build/store-console.exe
 endif
 
-.PHONY: all clean test
+.PHONY: all clean
 all: $(TARGET)
 
 $(TARGET): $(OBJECTS)
@@ -18,9 +17,6 @@ $(TARGET): $(OBJECTS)
 build/%.o: src/%.cpp
 	mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
-
-test: $(TARGET)
-	$(PYTHON) tests/test_store.py
 
 clean:
 	rm -rf build

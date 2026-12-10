@@ -17,6 +17,7 @@
 using namespace std;
 
 enum Key { up = -10, down, leftKey, rightKey, back, quit, unknownKey };
+constexpr int enter = '\n';
 struct ScreenSize { int columns, rows; };
 
 class MenuScreen {
@@ -70,23 +71,26 @@ MenuScreen::~MenuScreen() {
 
 static int readKey() {
 #ifdef _WIN32
+    const HANDLE keyboard = GetStdHandle(STD_INPUT_HANDLE);
     INPUT_RECORD event;
     DWORD count;
-    while (ReadConsoleInputW(GetStdHandle(STD_INPUT_HANDLE), &event, 1, &count) && count) {
+    while (ReadConsoleInputW(keyboard, &event, 1, &count) && count) {
         if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
         const auto& key = event.Event.KeyEvent;
-        if (key.wVirtualKeyCode == VK_UP) return up;
-        if (key.wVirtualKeyCode == VK_DOWN) return down;
-        if (key.wVirtualKeyCode == VK_LEFT) return leftKey;
-        if (key.wVirtualKeyCode == VK_RIGHT) return rightKey;
-        if (key.wVirtualKeyCode == VK_ESCAPE) return back;
-        return key.uChar.UnicodeChar;
+        switch (key.wVirtualKeyCode) {
+            case VK_UP: return up;
+            case VK_DOWN: return down;
+            case VK_LEFT: return leftKey;
+            case VK_RIGHT: return rightKey;
+            case VK_ESCAPE: return back;
+            default: return key.uChar.UnicodeChar == '\r' ? enter : key.uChar.UnicodeChar;
+        }
     }
     return quit;
 #else
-    int ch = getchar();
+    const int ch = getchar();
     if (ch == EOF) return quit;
-    if (ch != 27) return ch;
+    if (ch != 27) return ch == '\r' ? enter : ch;
 
     // Стрелка начинается с Esc. Даём терминалу 0,1 секунды на продолжение.
     const int keyboard = fileno(stdin);
@@ -97,21 +101,16 @@ static int readKey() {
     timed.c_cc[VTIME] = 1;
     if (tcsetattr(keyboard, TCSANOW, &timed) != 0) return quit;
     const int prefix = getchar();
-    if (prefix == '[' || prefix == 'O') ch = getchar();
+    const int direction = prefix == '[' || prefix == 'O' ? getchar() : EOF;
     clearerr(stdin); // Истечение таймера у getchar выглядит как конец ввода.
     if (tcsetattr(keyboard, TCSANOW, &normal) != 0) return quit;
     if (prefix == EOF) return back;
-    if (prefix != '[' && prefix != 'O') return unknownKey;
-    if (ch == 'A') return up;
-    if (ch == 'B') return down;
-    if (ch == 'C') return rightKey;
-    if (ch == 'D') return leftKey;
+    if (direction == 'A') return up;
+    if (direction == 'B') return down;
+    if (direction == 'C') return rightKey;
+    if (direction == 'D') return leftKey;
     return unknownKey;
 #endif
-}
-
-static bool isEnterKey(int key) {
-    return key == '\r' || key == '\n';
 }
 
 static bool isExitKey(int key) {
@@ -168,13 +167,9 @@ string readLine() {
             }
             line.append(chunk, count);
         } while (line.back() != L'\n');
-        if (line.front() == L'\x1a') {
-            throw EndOfInput{};
-        }
+        if (line.front() == L'\x1a') throw EndOfInput{};
         line.pop_back();
-        if (line.empty()) {
-            return {};
-        }
+        if (line.empty()) return {};
         const int length = static_cast<int>(line.size());
         const int bytes = WideCharToMultiByte(CP_UTF8, 0, line.data(), length, nullptr, 0, nullptr, nullptr);
         string text(bytes, '\0');
@@ -183,9 +178,7 @@ string readLine() {
     }
 #endif
     string input;
-    if (!getline(cin, input)) {
-        throw EndOfInput{};
-    }
+    if (!getline(cin, input)) throw EndOfInput{};
     return input;
 }
 
@@ -249,11 +242,10 @@ static bool useColor() {
     return enabled;
 }
 
-static const char* highlight() { return useColor() ? "\033[1;36m" : ""; }
-static const char* endHighlight() { return useColor() ? "\033[0m" : ""; }
+constexpr char endHighlight[] = "\033[0m";
 
 string highlighted(const string& text) {
-    return highlight() + text + endHighlight();
+    return useColor() ? "\033[1;36m" + text + endHighlight : text;
 }
 
 static int windowStart(int selected, int count, int rows) {
@@ -261,13 +253,14 @@ static int windowStart(int selected, int count, int rows) {
 }
 
 static void moveSelection(int& selected, int key, int count) {
-    if (count) selected = (selected + count + (key == down ? 1 : -1)) % count;
+    const bool forward = key == down || key == rightKey;
+    selected = (selected + count + (forward ? 1 : -1)) % count;
 }
 
-static void draw(int selected, bool expanded, bool emptyCatalog,
-          const string& digits, const string& message) {
+static void drawMenu(int selected, bool expanded, bool emptyCatalog,
+          const string& digits, bool invalidAction) {
     clearScreen();
-    cout << "\n  " << highlight() << "GUCCI" << endHighlight()
+    cout << "\n  " << highlighted("GUCCI")
          << "   /   " << (expanded ? "Все операции" : "Касса") << "\n"
          << "  ────────────────────────────────────────\n\n";
     const int size = menuSize(expanded);
@@ -275,11 +268,12 @@ static void draw(int selected, bool expanded, bool emptyCatalog,
     for (int i = start; i < min(size, start + 7); ++i) {
         const bool current = i == selected;
         cout << "  ";
-        if (current && useColor()) cout << "\033[30;106m";
+        const bool colored = current && useColor();
+        if (colored) cout << "\033[30;106m";
         cout << (current ? " ▸ " : "   ");
         const int number = actionNumber(expanded, i);
         if (expanded) cout << number << "  ";
-        cout << actionFor(number).label << (current ? "  " : "") << (current ? endHighlight() : "") << '\n';
+        cout << actionFor(number).label << (current ? "  " : "") << (colored ? endHighlight : "") << '\n';
     }
     cout << "\n  " << (expanded ? actionFor(actionNumber(true, selected)).section : home[selected].hint);
     if (expanded) cout << "  ·  " << selected + 1 << " из " << size;
@@ -287,7 +281,7 @@ static void draw(int selected, bool expanded, bool emptyCatalog,
     cout << "\n\n  ↑ ↓  выбрать    Enter  открыть\n  "
          << (expanded ? "Esc  назад" : "?  все операции") << "    0  выход\n";
     if (!digits.empty()) cout << "\n  Номер операции: " << digits << "  ↵";
-    if (!message.empty()) cout << "\n  " << message;
+    if (invalidAction) cout << "\n  Введите номер от 0 до 14.";
     cout << flush;
 }
 
@@ -296,15 +290,15 @@ int chooseAction(bool emptyCatalog) {
     if (!screen.active) return 0;
     bool expanded = false;
     int selected = 0;
-    std::string digits, message;
+    string digits;
+    bool invalidAction = false;
     for (;;) {
-        draw(selected, expanded, emptyCatalog, digits, message);
+        drawMenu(selected, expanded, emptyCatalog, digits, invalidAction);
         const int key = readKey();
-        const int size = menuSize(expanded);
-        message.clear();
+        invalidAction = false;
         if (isExitKey(key)) return 0;
         if (key == up || key == down) {
-            moveSelection(selected, key, size);
+            moveSelection(selected, key, menuSize(expanded));
             digits.clear();
         } else if (key >= '0' && key <= '9') {
             if (digits.size() < 2) digits += static_cast<char>(key);
@@ -314,7 +308,7 @@ int chooseAction(bool emptyCatalog) {
             expanded = key == '?';
             selected = 0;
             digits.clear();
-        } else if (isEnterKey(key)) {
+        } else if (key == enter) {
             const int action = digits.empty() ? actionNumber(expanded, selected) : std::stoi(digits);
             digits.clear();
             if (action == more) {
@@ -323,7 +317,7 @@ int chooseAction(bool emptyCatalog) {
             } else if (action < actionCount) {
                 return action;
             } else {
-                message = "Введите номер от 0 до 14.";
+                invalidAction = true;
             }
         }
     }
@@ -370,15 +364,15 @@ static int pick(const string& title, const vector<string>& labels, int selected 
         const int rows = max(1, size.rows - 7);
         const int first = windowStart(selected, static_cast<int>(labels.size()), rows);
         clearScreen();
-        cout << "  " << highlight() << title << endHighlight() << "\n\n";
+        cout << "  " << highlighted(title) << "\n\n";
         for (int i = first; i < min(static_cast<int>(labels.size()), first + rows); ++i) {
-            cout << (i == selected ? highlight() : "") << (i == selected ? "  ▸ " : "    ")
-                 << cell(labels[i], max(1, min(76, size.columns - 6))) << endHighlight() << '\n';
+            const string label = cell(labels[i], clamp(size.columns - 6, 1, 76));
+            cout << (i == selected ? highlighted("  ▸ " + label) : "    " + label) << '\n';
         }
         cout << "\n  ↑ ↓  выбрать    Enter  открыть    Esc  назад" << flush;
         const int key = readKey();
         if (key == back || isExitKey(key)) return -1;
-        if (isEnterKey(key)) return selected;
+        if (key == enter) return selected;
         if (key == up || key == down) moveSelection(selected, key, static_cast<int>(labels.size()));
     }
 }
@@ -400,16 +394,18 @@ struct Basket {
         auto row = lines.begin();
         while (row != lines.end() && row->productIndex < productIndex) ++row;
         const bool present = row != lines.end() && row->productIndex == productIndex;
-        if (add) {
-            if ((present ? row->quantity : 0) >= item.stock) return "Достигнут остаток на складе.";
-            if (item.price > numeric_limits<Money>::max() - total) return "Сумма превышает допустимую.";
-            if (present) ++row->quantity;
-            else lines.insert(row, {productIndex, 1});
-            total += item.price;
-        } else if (present) {
-            total -= item.price;
-            if (--row->quantity == 0) lines.erase(row);
+        if (!add) {
+            if (present) {
+                total -= item.price;
+                if (--row->quantity == 0) lines.erase(row);
+            }
+            return {};
         }
+        if ((present ? row->quantity : 0) >= item.stock) return "Достигнут остаток на складе.";
+        if (item.price > numeric_limits<Money>::max() - total) return "Сумма превышает допустимую.";
+        if (!present) row = lines.insert(row, {productIndex, 0});
+        ++row->quantity;
+        total += item.price;
         return {};
     }
 };
@@ -420,6 +416,11 @@ struct Selection {
     int line = 0;
     int action = 0;
 };
+
+static int selectedProduct(const Selection& sel, const Basket& basket) {
+    if (sel.focus == Focus::cart && !basket.lines.empty()) return basket.lines[sel.line].productIndex;
+    return sel.product;
+}
 
 static string productRow(const vector<CatalogEntry>& products, int index, const Selection& sel) {
     if (index >= static_cast<int>(products.size())) return {};
@@ -442,40 +443,37 @@ static void drawSale(const Customer& buyer, const vector<CatalogEntry>& products
               const Selection& sel, const string& notice) {
     const auto size = screenSize();
     const bool wide = size.columns >= 72;
-    const int width = max(12, min(116, size.columns - 4));
+    const int width = clamp(size.columns - 4, 12, 116);
     const int leftWidth = wide ? width / 2 : width;
     const int rightWidth = wide ? width - leftWidth - 3 : width;
     const int rows = clamp((size.rows - 12) / (wide ? 1 : 2), 1, 10);
     const int firstProduct = windowStart(sel.product, static_cast<int>(products.size()), rows);
     const int firstLine = windowStart(sel.line, static_cast<int>(basket.lines.size()), rows);
+    const string basketTitle = sel.focus == Focus::cart ? "▸ КОРЗИНА" : "КОРЗИНА";
+    string basketBelow;
     clearScreen();
-    cout << "  " << highlight() << "GUCCI  /  КАССА" << endHighlight() << "   /   Новая продажа\n  "
-         << cell("Покупатель: " + buyer.name, width) << "\n\n  " << cell(sel.focus == Focus::catalog ? "▸ ТОВАРЫ" : "ТОВАРЫ", leftWidth);
-    if (wide) cout << " │ " << (sel.focus == Focus::cart ? "▸ КОРЗИНА" : "КОРЗИНА");
+    cout << "  " << highlighted("GUCCI  /  КАССА") << "   /   Новая продажа\n  "
+         << cell("Покупатель: " + buyer.name, width) << "\n\n  "
+         << cell(sel.focus == Focus::catalog ? "▸ ТОВАРЫ" : "ТОВАРЫ", leftWidth);
+    if (wide) cout << " │ " << basketTitle;
+    else basketBelow = "  " + basketTitle + '\n';
     cout << '\n';
     for (int row = 0; row < rows; ++row) {
         cout << "  " << cell(productRow(products, firstProduct + row, sel), leftWidth);
-        if (wide) cout << " │ " << cell(basketRow(products, basket, firstLine + row, sel), rightWidth);
+        const string cartRow = cell(basketRow(products, basket, firstLine + row, sel), rightWidth);
+        if (wide) cout << " │ " << cartRow;
+        else basketBelow += "  " + cartRow + '\n';
         cout << '\n';
     }
-    if (!wide) {
-        cout << (sel.focus == Focus::cart ? "  ▸ КОРЗИНА\n" : "  КОРЗИНА\n");
-        for (int row = 0; row < rows; ++row) {
-            cout << "  " << cell(basketRow(products, basket, firstLine + row, sel), rightWidth) << '\n';
-        }
-    }
-    int productIndex = sel.product;
-    if (sel.focus == Focus::cart && !basket.lines.empty()) {
-        productIndex = basket.lines[sel.line].productIndex;
-    }
-    const CatalogEntry& item = products[productIndex];
+    cout << basketBelow;
+    const CatalogEntry& item = products[selectedProduct(sel, basket)];
     cout << "  " << formatMoney(item.price) << " / шт. · на складе " << item.stock
-         << "\n  " << highlight() << "К оплате: " << formatMoney(basket.total) << endHighlight() << "\n\n  ";
+         << "\n  " << highlighted("К оплате: " + formatMoney(basket.total)) << "\n\n  ";
     const char* actions[] = {"Оформить", "Сменить покупателя", "Отмена"};
     for (int i = 0; i < 3; ++i) {
         const bool active = sel.focus == Focus::actions && sel.action == i;
-        if (active) cout << highlight() << "▸";
-        cout << "[" << actions[i] << "] " << endHighlight();
+        const string label = "[" + string(actions[i]) + "]";
+        cout << (active ? highlighted("▸" + label) : label) << ' ';
     }
     cout << '\n';
     if (sel.focus == Focus::actions) cout << "  ← → выбор · Enter выполнить · Tab товары";
@@ -516,41 +514,40 @@ Sale prepareRegisterSale(const vector<Customer>& customers,
         const int key = readKey();
         notice.clear();
         if (isExitKey(key)) return {};
-        if (key == back) {
-            if (sel.focus != Focus::catalog) { sel.focus = Focus::catalog; continue; }
-            const int previous = pick("Выберите покупателя", names, buyer);
-            if (previous < 0) return {};
-            buyer = previous;
-        } else if (key == '\t') {
-            sel.focus = sel.focus == Focus::actions ? Focus::catalog : Focus::actions;
+        const bool inCart = sel.focus == Focus::cart;
+        const bool inActions = sel.focus == Focus::actions;
+        if (key == '\t') {
+            sel.focus = inActions ? Focus::catalog : Focus::actions;
             sel.action = 0;
         } else if (key == leftKey || key == rightKey) {
-            if (sel.focus == Focus::actions) sel.action = (sel.action + (key == rightKey ? 1 : 2)) % 3;
+            if (inActions) moveSelection(sel.action, key, 3);
             else sel.focus = key == rightKey ? Focus::cart : Focus::catalog;
-        } else if (sel.focus == Focus::actions && isEnterKey(key)) {
-            if (sel.action == 2) return {};
-            if (sel.action == 1) {
-                const int changed = pick("Сменить покупателя", names, buyer);
-                if (changed >= 0) buyer = changed;
-            } else if (basket.lines.empty()) {
-                notice = "Добавьте хотя бы один товар.";
-            } else {
-                Sale sale{customers[buyer].id, {}, basket.total};
-                for (const BasketLine& line : basket.lines) {
-                    sale.cart.push_back({products[line.productIndex].variantId, line.quantity});
-                }
-                return sale;
+        } else if (key == back || (inActions && key == enter && sel.action == 1)) {
+            const bool changingBuyer = key == enter;
+            if (!changingBuyer && sel.focus != Focus::catalog) {
+                sel.focus = Focus::catalog;
+                continue;
             }
-        } else if (sel.focus != Focus::actions) {
-            const bool inCart = sel.focus == Focus::cart;
-            if (inCart && basket.lines.empty()) continue;
+            const int choice = pick(changingBuyer ? "Сменить покупателя" : "Выберите покупателя", names, buyer);
+            if (choice >= 0) buyer = choice;
+            else if (!changingBuyer) return {};
+        } else if (inActions && key == enter) {
+            if (sel.action == 2) return {};
+            if (basket.lines.empty()) {
+                notice = "Добавьте хотя бы один товар.";
+                continue;
+            }
+            Sale sale{customers[buyer].id, {}, basket.total};
+            for (const BasketLine& line : basket.lines)
+                sale.cart.push_back({products[line.productIndex].variantId, line.quantity});
+            return sale;
+        } else if (!inActions && (!inCart || !basket.lines.empty())) {
             if (key == up || key == down) {
-                moveSelection(inCart ? sel.line : sel.product, key,
-                              static_cast<int>(inCart ? basket.lines.size() : products.size()));
-            } else if (isEnterKey(key) || key == '+' || key == '-' || key == '=') {
-                const int index = inCart ? basket.lines[sel.line].productIndex : sel.product;
-                // Enter добавляет товар в каталоге и убирает его в корзине.
-                const bool add = key == '+' || key == '=' || (isEnterKey(key) && !inCart);
+                if (inCart) moveSelection(sel.line, key, static_cast<int>(basket.lines.size()));
+                else moveSelection(sel.product, key, static_cast<int>(products.size()));
+            } else if (key == enter || key == '+' || key == '-' || key == '=') {
+                const int index = selectedProduct(sel, basket);
+                const bool add = key == '+' || key == '=' || (key == enter && !inCart);
                 notice = basket.change(index, products[index], add);
             }
         }

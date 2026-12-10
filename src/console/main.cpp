@@ -1,23 +1,13 @@
-#include "../catalog/catalog.hpp"
-#include "../customers/customers.hpp"
-#include "../database/database.hpp"
-#include "../orders/orders.hpp"
-#include "../reports/reports.hpp"
-#include "../stock/stock.hpp"
+#include "../shop.hpp"
 #include "terminal.hpp"
 
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
-#include <limits>
-#include <stdexcept>
 
 using namespace std;
 
 namespace {
-const char* highlight();
-const char* endHighlight();
-
 // Ввод чисел и цен
 Id parseNumber(const string& input) {
     if (input.empty()) {
@@ -58,7 +48,6 @@ Money parsePrice(const string& input) {
 }
 
 // Главное меню
-using namespace std;
 
 struct Action {
     const char* label;
@@ -118,6 +107,9 @@ bool useColor() {
     return enabled;
 }
 
+const char* highlight() { return useColor() ? "\033[1;36m" : ""; }
+const char* endHighlight() { return useColor() ? "\033[0m" : ""; }
+
 void draw(int selected, bool expanded, bool emptyCatalog,
           const string& digits, const string& message) {
     clearScreen();
@@ -144,9 +136,6 @@ void draw(int selected, bool expanded, bool emptyCatalog,
     if (!message.empty()) cout << "\n  " << message;
     cout << flush;
 }
-
-const char* highlight() { return useColor() ? "\033[1;36m" : ""; }
-const char* endHighlight() { return useColor() ? "\033[0m" : ""; }
 
 int chooseAction(bool emptyCatalog) {
     MenuScreen screen;
@@ -562,7 +551,7 @@ void showAndSaveReceipt(const Store& store, Id orderId) {
     }
 }
 
-Customer registerCustomer(Store& store) {
+Id registerCustomer(Store& store) {
     cout << "\nGUCCI  /  Регистрация покупателя\n"
          << "Введите имя и почту для карточки покупателя. / — в главное меню.\n";
     const string name = readText("Имя: ");
@@ -573,20 +562,11 @@ Customer registerCustomer(Store& store) {
             const Id id = addCustomer(updated, name, email);
             saveChanges(store, updated);
             cout << "Покупатель №" << id << " зарегистрирован.\n";
-            return {id, name, email};
+            return id;
         } catch (const domain_error& error) {
             cout << error.what() << '\n';
         }
     }
-}
-
-const Customer* findCustomer(const vector<Customer>& customers, Id id) {
-    for (const Customer& customer : customers) {
-        if (customer.id == id) {
-            return &customer;
-        }
-    }
-    return nullptr;
 }
 
 const CatalogEntry* findVariant(const vector<CatalogEntry>& catalog, Id id) {
@@ -607,19 +587,18 @@ bool hasStock(const vector<CatalogEntry>& catalog) {
     return false;
 }
 
-Sale prepareTextSale(Store& store, const vector<Customer>& customers,
-                               const vector<CatalogEntry>& catalog) {
+Sale prepareTextSale(Store& store, const vector<CatalogEntry>& catalog) {
     Id customerId;
-    if (customers.empty()) {
-        customerId = registerCustomer(store).id;
+    if (store.customers.empty()) {
+        customerId = registerCustomer(store);
     } else {
         cout << "1. Выберите покупателя\n";
-        for (const auto& customer : customers) {
+        for (const auto& customer : store.customers) {
             cout << "   " << customer.id << "  " << customer.name << " · " << customer.email << '\n';
         }
         for (;;) {
             customerId = readNumber("Номер покупателя > ");
-            const Customer* buyer = findCustomer(customers, customerId);
+            const Customer* buyer = findById(store.customers, customerId);
             if (buyer != nullptr) {
                 cout << "\n2. Соберите корзину. Покупатель: " << buyer->name << '\n';
                 break;
@@ -663,28 +642,26 @@ Sale prepareTextSale(Store& store, const vector<Customer>& customers,
     }
 }
 
-Sale chooseRegisterSale(Store& store, vector<Customer>& customers,
-                                  const vector<CatalogEntry>& catalog) {
-    const int selected = customers.empty() ? 0 : chooseSaleCustomer(customers);
+Sale chooseRegisterSale(Store& store, const vector<CatalogEntry>& catalog) {
+    const int selected = store.customers.empty() ? 0 : chooseSaleCustomer(store.customers);
     if (selected < 0) return {};
     int buyer = selected - 1;
     if (selected == 0) {
-        buyer = static_cast<int>(customers.size());
-        customers.push_back(registerCustomer(store));
+        registerCustomer(store);
+        buyer = static_cast<int>(store.customers.size()) - 1;
     }
-    return prepareRegisterSale(customers, catalog, buyer);
+    return prepareRegisterSale(store.customers, catalog, buyer);
 }
 
 void checkout(Store& store) {
-    auto customers = store.customers;
     const auto catalog = getProductsByCategory(store);
     if (!hasStock(catalog)) {
         cout << "На складе нет товаров для продажи. Добавьте товар через каталог (?), затем оформите приход (7).\n";
         return;
     }
 
-    const auto sale = hasInteractiveMenu() ? chooseRegisterSale(store, customers, catalog)
-                                           : prepareTextSale(store, customers, catalog);
+    const auto sale = hasInteractiveMenu() ? chooseRegisterSale(store, catalog)
+                                           : prepareTextSale(store, catalog);
     if (sale.cart.empty()) {
         if (hasInteractiveMenu()) throw BackToMenu{};
         return;

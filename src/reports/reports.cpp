@@ -1,7 +1,4 @@
-#include "reports.hpp"
-#include "../database/database.hpp"
-#include "../orders/orders.hpp"
-#include "../customers/customers.hpp"
+#include "../shop.hpp"
 
 #include <iomanip>
 #include <sstream>
@@ -57,8 +54,5 @@ bool saveReceipt(const Store& store, Id orderId, const string& path, string& tex
 }
 
 bool exportShop(const Store& store, const string& path) {
-    ostringstream exportText;
-    exportText << "STORE 1\n\n";
-    exportText << storeTables(store);
-    return saveText(path, exportText.str());
+    return saveText(path, "STORE 1\n\n" + storeTables(store));
 }

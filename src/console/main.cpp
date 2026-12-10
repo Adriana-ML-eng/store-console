@@ -1,4 +1,9 @@
-#include "shop.hpp"
+#include "../catalog/catalog.hpp"
+#include "../customers/customers.hpp"
+#include "../database/database.hpp"
+#include "../orders/orders.hpp"
+#include "../reports/reports.hpp"
+#include "../stock/stock.hpp"
 #include "terminal.hpp"
 
 #include <algorithm>

@@ -1,15 +1,14 @@
 #include "../shop.hpp"
 
-#include <iomanip>
 #include <sstream>
 
 using namespace std;
 
 // Остаток от деления — копейки; сохраняем две цифры, даже если их меньше десяти.
 string formatMoney(Money amount) {
-    ostringstream result;
-    result << amount / 100 << ',' << setfill('0') << setw(2) << amount % 100 << " ₽";
-    return result.str();
+    string kopecks = to_string(amount % 100);
+    if (kopecks.size() == 1) kopecks = "0" + kopecks;
+    return to_string(amount / 100) + "," + kopecks + " ₽";
 }
 
 static void writeReceipt(ostream& out, const Store& store, Id orderId) {

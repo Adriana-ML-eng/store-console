@@ -165,3 +165,22 @@ Id nextId(const std::vector<Record>& records) {
 std::string formatMoney(Money amount);
 bool saveReceipt(const Store& store, Id orderId, const std::string& path, std::string& text);
 bool exportShop(const Store& store, const std::string& path);
+
+// Экран и ввод кассы
+struct EndOfInput {};
+
+struct Sale {
+    Id customerId = 0;
+    std::vector<CartItem> cart;
+    Money total = 0;
+};
+
+void configureTerminal();
+bool hasInteractiveMenu();
+std::string readLine();
+std::string highlighted(const std::string& text);
+void showTextMenu(bool expanded = false);
+int chooseAction(bool emptyCatalog);
+int chooseSaleCustomer(const std::vector<Customer>& customers);
+Sale prepareRegisterSale(const std::vector<Customer>& customers, const std::vector<CatalogEntry>& catalog, int buyer);
+Id chooseReceipt(const std::vector<OrderSummary>& receipts);

@@ -10,10 +10,8 @@
 #endif
 #include <windows.h>
 #else
-#include <poll.h>
-#include <sys/ioctl.h>
+#include <cstdio>
 #include <termios.h>
-#include <unistd.h>
 #endif
 
 using namespace std;
@@ -43,18 +41,20 @@ static bool enableTerminal() {
            SetConsoleMode(screen, output | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 #else
     const char* term = getenv("TERM");
-    return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && term && string(term) != "dumb";
+    termios mode{};
+    return term && string(term) != "dumb" && tcgetattr(fileno(stdin), &mode) == 0 &&
+           tcgetattr(fileno(stdout), &mode) == 0;
 #endif
 }
 
 MenuScreen::MenuScreen() {
 #ifndef _WIN32
-    if (tcgetattr(STDIN_FILENO, &original_) != 0) return;
+    if (tcgetattr(fileno(stdin), &original_) != 0) return;
     termios mode = original_;
     mode.c_lflag &= ~(ICANON | ECHO | ISIG);
     mode.c_cc[VMIN] = 1;
     mode.c_cc[VTIME] = 0;
-    if (tcsetattr(STDIN_FILENO, TCSANOW, &mode) != 0) return;
+    if (tcsetattr(fileno(stdin), TCSANOW, &mode) != 0) return;
 #endif
     active = true;
     cout << "\033[?1049h\033[?25l";
@@ -64,7 +64,7 @@ MenuScreen::~MenuScreen() {
     if (!active) return;
     cout << "\033[0m\033[?25h\033[?1049l" << flush;
 #ifndef _WIN32
-    tcsetattr(STDIN_FILENO, TCSANOW, &original_);
+    tcsetattr(fileno(stdin), TCSANOW, &original_);
 #endif
 }
 
@@ -84,13 +84,24 @@ static int readKey() {
     }
     return quit;
 #else
-    unsigned char ch;
-    if (read(STDIN_FILENO, &ch, 1) != 1) return quit;
+    int ch = getchar();
+    if (ch == EOF) return quit;
     if (ch != 27) return ch;
-    pollfd input{STDIN_FILENO, POLLIN, 0};
-    if (poll(&input, 1, 100) <= 0) return back;
-    if (read(STDIN_FILENO, &ch, 1) != 1 || (ch != '[' && ch != 'O')) return ignore;
-    if (poll(&input, 1, 100) <= 0 || read(STDIN_FILENO, &ch, 1) != 1) return ignore;
+
+    // Стрелка начинается с Esc. Даём терминалу 0,1 секунды на продолжение.
+    const int keyboard = fileno(stdin);
+    termios normal{};
+    if (tcgetattr(keyboard, &normal) != 0) return quit;
+    termios timed = normal;
+    timed.c_cc[VMIN] = 0;
+    timed.c_cc[VTIME] = 1;
+    if (tcsetattr(keyboard, TCSANOW, &timed) != 0) return quit;
+    const int prefix = getchar();
+    if (prefix == '[' || prefix == 'O') ch = getchar();
+    clearerr(stdin); // Истечение таймера у getchar выглядит как конец ввода.
+    if (tcsetattr(keyboard, TCSANOW, &normal) != 0) return quit;
+    if (prefix == EOF) return back;
+    if (prefix != '[' && prefix != 'O') return ignore;
     if (ch == 'A') return up;
     if (ch == 'B') return down;
     if (ch == 'C') return rightKey;
@@ -121,9 +132,13 @@ static ScreenSize screenSize() {
                 info.srWindow.Bottom - info.srWindow.Top + 1};
     }
 #else
-    winsize size{};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col && size.ws_row)
-        return {size.ws_col, size.ws_row};
+    // stty выводит сначала число строк, затем число столбцов.
+    if (FILE* output = popen("stty size 2>/dev/null", "r")) {
+        ScreenSize size{};
+        const int fields = fscanf(output, "%d%d", &size.rows, &size.columns);
+        const int status = pclose(output);
+        if (status == 0 && fields == 2 && size.rows > 0 && size.columns > 0) return size;
+    }
 #endif
     return {80, 25};
 }

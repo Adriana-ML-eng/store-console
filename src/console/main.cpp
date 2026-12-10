@@ -791,7 +791,6 @@ void runCommand(Store& store, Id choice) {
 int main() {
     configureTerminal();
     try {
-        StoreLock lock;
         Store store = loadStore();
         ensureStarterCatalog(store);
         const bool interactive = hasInteractiveMenu();

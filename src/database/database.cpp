@@ -7,17 +7,10 @@
 #include <sstream>
 #include <utility>
 
-#ifdef _WIN32
-#include <share.h>
-#else
-#include <sys/file.h>
-#endif
-
 using namespace std;
 
 namespace {
 constexpr char dataFile[] = "shop-data.txt";
-constexpr char lockFile[] = "shop-data.lock";
 constexpr char categoriesHeader[] = "[categories: id, name]";
 constexpr char productsHeader[] = "[products: id, category_id, model]";
 constexpr char variantsHeader[] = "[variants: id, product_id, color, size, price_kopecks, stock]";
@@ -57,7 +50,7 @@ void appendRecord(vector<Record>& records, const Record& row) {
 Store loadStore() {
     if (!filesystem::exists(dataFile)) {
         if (filesystem::exists("shop.db")) {
-            throw runtime_error("Найдена прежняя база shop.db. Выполните перенос через tools/migrate_shop.py.");
+            throw runtime_error("Найдена прежняя база shop.db. Для переноса покупок в shop-data.txt см. раздел «Прежняя база» в README.");
         }
         return {};
     }
@@ -202,23 +195,6 @@ string utcNow() {
         throw runtime_error("Не удалось записать дату операции.");
     }
     return date;
-}
-
-StoreLock::StoreLock() {
-#ifdef _WIN32
-    file_ = _fsopen(lockFile, "a", _SH_DENYRW);
-#else
-    file_ = fopen(lockFile, "a");
-    if (file_ && flock(fileno(file_), LOCK_EX | LOCK_NB) != 0) {
-        fclose(file_);
-        file_ = nullptr;
-    }
-#endif
-    if (!file_) throw runtime_error("Не удалось открыть хранилище. Проверьте, не запущен ли магазин в другом окне.");
-}
-
-StoreLock::~StoreLock() {
-    fclose(file_);
 }
 
 bool saveText(const string& filename, const string& content) {

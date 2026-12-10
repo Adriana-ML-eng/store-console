@@ -8,63 +8,18 @@
 #include "input.hpp"
 #include "menu.hpp"
 #include "register.hpp"
+#include "terminal.hpp"
 
-#include <algorithm>
 #include <iostream>
 #include <limits>
-#include <memory>
 #include <stdexcept>
 #include <sstream>
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+#include <utility>
 
 using namespace std;
 
 namespace {
-// Окончание ввода завершает весь сеанс, в том числе при незаполненной корзине.
-struct EndOfInput {};
 struct BackToMenu {};
-
-string readLine() {
-#ifdef _WIN32
-    // Читаем клавиатуру как UTF-16. При перенаправленном stdin остаётся обычный UTF-8.
-    const HANDLE keyboard = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD mode;
-    if (GetConsoleMode(keyboard, &mode)) {
-        wstring line;
-        wchar_t chunk[256];
-        do {
-            DWORD count = 0;
-            if (!ReadConsoleW(keyboard, chunk, 256, &count, nullptr) || count == 0) {
-                throw EndOfInput{};
-            }
-            line.append(chunk, count);
-        } while (line.back() != L'\n');
-        if (line.front() == L'\x1a') {
-            throw EndOfInput{};
-        }
-        line.pop_back();
-        if (line.empty()) {
-            return {};
-        }
-        const int length = static_cast<int>(line.size());
-        const int bytes = WideCharToMultiByte(CP_UTF8, 0, line.data(), length, nullptr, 0, nullptr, nullptr);
-        string text(bytes, '\0');
-        WideCharToMultiByte(CP_UTF8, 0, line.data(), length, text.data(), bytes, nullptr, nullptr);
-        return text;
-    }
-#endif
-    string input;
-    if (!getline(cin, input)) {
-        throw EndOfInput{};
-    }
-    return input;
-}
 
 string readText(const char* prompt, bool allowEmpty = false) {
     cout << prompt << flush;
@@ -97,18 +52,18 @@ Money readPrice() {
     return parsePrice(readText("Цена в рублях (например, 350,50): "));
 }
 
-void showCategories(sqlite3* db) {
+void showCategories(const Store& store) {
     cout << "Категории:\n";
-    for (const Category& category : getCategories(db)) {
+    for (const Category& category : getCategories(store)) {
         cout << "№" << category.id << " · " << category.name << '\n';
     }
 }
 
-void showCatalog(sqlite3* db) {
-    showCategories(db);
+void showCatalog(const Store& store) {
+    showCategories(store);
     // Номер здесь выбирает фильтр списка. Для покупки дальше понадобится номер варианта из этого списка.
     const Id categoryId = readNumber("Номер категории (0 — все): ");
-    const auto catalog = getProductsByCategory(db, categoryId);
+    const auto catalog = getProductsByCategory(store, categoryId);
     if (catalog.empty()) {
         cout << "Товаров в этой выборке нет.\n";
     }
@@ -125,8 +80,8 @@ void showCatalog(sqlite3* db) {
 }
 
 // Номер из списка понадобится для оформления покупки и поиска её в истории.
-void showCustomers(sqlite3* db) {
-    const auto customers = getCustomers(db);
+void showCustomers(const Store& store) {
+    const auto customers = getCustomers(store);
     if (customers.empty()) {
         cout << "Покупателей пока нет.\n";
     }
@@ -145,9 +100,9 @@ void showVariants(const vector<CatalogEntry>& catalog) {
     }
 }
 
-void showMovements(sqlite3* db) {
-    showVariants(getProductsByCategory(db));
-    const auto movements = getStockMovements(db, readNumber("Номер варианта (0 — все): "));
+void showMovements(const Store& store) {
+    showVariants(getProductsByCategory(store));
+    const auto movements = getStockMovements(store, readNumber("Номер варианта (0 — все): "));
     if (movements.empty()) {
         cout << "Движений товара пока нет.\n";
     }
@@ -166,10 +121,10 @@ void showMovements(sqlite3* db) {
 }
 
 // Общий путь для нового и повторного чека: результат записи файла не меняет заказ.
-void showAndSaveReceipt(sqlite3* db, Id orderId) {
+void showAndSaveReceipt(const Store& store, Id orderId) {
     const auto path = filesystem::path("receipts") / ("receipt_" + to_string(orderId) + ".txt");
     ostringstream preview;
-    const bool saved = saveReceipt(db, orderId, path, &preview);
+    const bool saved = saveReceipt(store, orderId, path, &preview);
     const string receipt = preview.str();
     const auto total = receipt.rfind("\nИтого:");
     if (total == string::npos) {
@@ -184,14 +139,16 @@ void showAndSaveReceipt(sqlite3* db, Id orderId) {
     }
 }
 
-Customer registerCustomer(sqlite3* db) {
+Customer registerCustomer(Store& store) {
     cout << "\nGUCCI  /  Регистрация покупателя\n"
          << "Введите имя и почту для карточки покупателя. / — в главное меню.\n";
     const string name = readText("Имя: ");
     for (;;) {
         const string email = readText("Электронная почта: ");
         try {
-            const Id id = addCustomer(db, name, email);
+            Store updated = store;
+            const Id id = addCustomer(updated, name, email);
+            saveChanges(store, move(updated));
             cout << "Покупатель №" << id << " зарегистрирован.\n";
             return {id, name, email};
         } catch (const domain_error& error) {
@@ -200,31 +157,38 @@ Customer registerCustomer(sqlite3* db) {
     }
 }
 
-void checkout(sqlite3* db) {
-    auto customers = getCustomers(db);
-    const auto catalog = getProductsByCategory(db);
-    if (none_of(catalog.begin(), catalog.end(), [](const CatalogEntry& e) { return e.stock > 0; })) {
-        cout << "На складе нет товаров для продажи. Добавьте товар через каталог (?), затем оформите приход (7).\n";
-        return;
-    }
-
-    if (hasInteractiveMenu()) {
-        const auto selected = customers.empty() ? optional<int>(0) : chooseSaleCustomer(customers);
-        if (!selected) throw BackToMenu{};
-        int buyer = *selected - 1;
-        if (*selected == 0) {
-            buyer = static_cast<int>(customers.size());
-            customers.push_back(registerCustomer(db));
+const Customer* findCustomer(const vector<Customer>& customers, Id id) {
+    for (const Customer& customer : customers) {
+        if (customer.id == id) {
+            return &customer;
         }
-        const auto orderId = registerSale(db, customers, catalog, buyer);
-        if (!orderId) throw BackToMenu{};
-        cout << "\nПокупка №" << *orderId << " оформлена.\n";
-        showAndSaveReceipt(db, *orderId);
-        return;
     }
+    return nullptr;
+}
+
+const CatalogEntry* findVariant(const vector<CatalogEntry>& catalog, Id id) {
+    for (const CatalogEntry& entry : catalog) {
+        if (entry.variantId == id) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+bool hasStock(const vector<CatalogEntry>& catalog) {
+    for (const CatalogEntry& entry : catalog) {
+        if (entry.stock > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+optional<Sale> prepareTextSale(Store& store, const vector<Customer>& customers,
+                               const vector<CatalogEntry>& catalog) {
     Id customerId;
     if (customers.empty()) {
-        customerId = registerCustomer(db).id;
+        customerId = registerCustomer(store).id;
     } else {
         cout << "1. Выберите покупателя\n";
         for (const auto& customer : customers) {
@@ -232,9 +196,8 @@ void checkout(sqlite3* db) {
         }
         for (;;) {
             customerId = readNumber("Номер покупателя > ");
-            const auto buyer = find_if(customers.begin(), customers.end(),
-                                       [customerId](const Customer& c) { return c.id == customerId; });
-            if (buyer != customers.end()) {
+            const Customer* buyer = findCustomer(customers, customerId);
+            if (buyer != nullptr) {
                 cout << "\n2. Соберите корзину. Покупатель: " << buyer->name << '\n';
                 break;
             }
@@ -244,21 +207,19 @@ void checkout(sqlite3* db) {
 
     showVariants(catalog);
 
-    vector<CartItem> cart;
-    Money total = 0;
+    Sale sale{customerId, {}};
     for (;;) {
-        const Id id = readNumber(cart.empty() ? "Номер товара > " :
+        const Id id = readNumber(sale.cart.empty() ? "Номер товара > " :
                                  "Следующий товар или 0 — подтвердить покупку > ");
         if (id == 0) {
-            if (cart.empty()) {
+            if (sale.cart.empty()) {
                 cout << "Корзина пуста. Продажа отменена.\n";
-                return;
+                return nullopt;
             }
-            break;
+            return sale;
         }
-        const auto item = find_if(catalog.begin(), catalog.end(),
-                                  [id](const CatalogEntry& e) { return e.variantId == id; });
-        if (item == catalog.end()) {
+        const CatalogEntry* item = findVariant(catalog, id);
+        if (item == nullptr) {
             cout << "Такого номера в списке нет. Выберите товар ещё раз.\n";
             continue;
         }
@@ -268,25 +229,52 @@ void checkout(sqlite3* db) {
             cout << "Количество должно быть больше нуля. Выберите товар ещё раз.\n";
             continue;
         }
-        if (quantity > (numeric_limits<Money>::max() - total) / item->price) {
+        if (quantity > (numeric_limits<Money>::max() - sale.total) / item->price) {
             cout << "Сумма слишком велика. Выберите меньшее количество.\n";
             continue;
         }
-        cart.push_back({id, quantity});
-        total += quantity * item->price;
+        sale.cart.push_back({id, quantity});
+        sale.total += quantity * item->price;
         cout << "Добавлено: " << item->model << " × " << quantity << ". В корзине на "
-             << highlight() << formatMoney(total) << endHighlight() << ".\n";
+             << highlight() << formatMoney(sale.total) << endHighlight() << ".\n";
+    }
+}
+
+optional<Sale> chooseRegisterSale(Store& store, vector<Customer>& customers,
+                                  const vector<CatalogEntry>& catalog) {
+    const auto selected = customers.empty() ? optional<int>(0) : chooseSaleCustomer(customers);
+    if (!selected) return nullopt;
+    int buyer = *selected - 1;
+    if (*selected == 0) {
+        buyer = static_cast<int>(customers.size());
+        customers.push_back(registerCustomer(store));
+    }
+    return prepareRegisterSale(customers, catalog, buyer);
+}
+
+void checkout(Store& store) {
+    auto customers = getCustomers(store);
+    const auto catalog = getProductsByCategory(store);
+    if (!hasStock(catalog)) {
+        cout << "На складе нет товаров для продажи. Добавьте товар через каталог (?), затем оформите приход (7).\n";
+        return;
     }
 
-    const Id orderId = createOrder(db, customerId, cart);
+    const auto sale = hasInteractiveMenu() ? chooseRegisterSale(store, customers, catalog)
+                                           : prepareTextSale(store, customers, catalog);
+    if (!sale) {
+        if (hasInteractiveMenu()) throw BackToMenu{};
+        return;
+    }
+    const Id orderId = createOrder(store, sale->customerId, sale->cart, sale->total);
     cout << "\nПокупка №" << orderId << " оформлена.\n";
-    showAndSaveReceipt(db, orderId);
+    showAndSaveReceipt(store, orderId);
 }
 
 // Сначала находим покупки одного клиента, затем выводим дату и сумму каждой.
-void showHistory(sqlite3* db) {
-    showCustomers(db);
-    const auto orders = getCustomerOrders(db, readNumber("Номер покупателя: "));
+void showHistory(const Store& store) {
+    showCustomers(store);
+    const auto orders = getCustomerOrders(store, readNumber("Номер покупателя: "));
     if (orders.empty()) {
         cout << "Покупок пока нет.\n";
     }
@@ -295,58 +283,28 @@ void showHistory(sqlite3* db) {
     }
 }
 
-void showMenu() {
-    cout << R"(
-МАГАЗИН  /  КАССА
-────────────────────────────────────────────────
-  Enter   Новая продажа
-     12   Открыть чек покупки
-      4   Посмотреть каталог
-
-      ?   Все операции магазина
-      0   Выход
-)";
-}
-
-void showAllActions() {
-    cout << R"(
-ВСЕ ОПЕРАЦИИ
-────────────────────────────────────────────────
-Продажи       10  Новая продажа     11  История покупателя
-              12  Открыть чек
-
-Каталог        4  Посмотреть         1  Добавить категорию
-               2  Добавить модель    3  Добавить вариант
-
-Покупатели     5  Зарегистрировать   6  Показать список
-
-Склад          7  Принять товар      8  Списать товар
-               9  Узнать остаток    13  Журнал движений
-
-Отчёты        14  Выгрузить данные в shop.txt
-
-Введите номер операции. Внутри операции / вернёт в меню.
-)";
-}
-
 // Меню собирает параметры, а проверки и запись данных выполняет соответствующий модуль.
-void runCommand(sqlite3* db, int64_t choice) {
+void runCommand(Store& store, int64_t choice) {
     switch (choice) {
         case 1: {
-            const Id id = addCategory(db, readText("Название категории: "));
+            Store updated = store;
+            const Id id = addCategory(updated, readText("Название категории: "));
+            saveChanges(store, move(updated));
             cout << "Категория №" << id << " добавлена.\n";
             break;
         }
         case 2: {
-            showCategories(db);
+            showCategories(store);
             const Id categoryId = readNumber("Номер категории: ");
-            const Id id = addProduct(db, categoryId, readText("Название модели: "));
+            Store updated = store;
+            const Id id = addProduct(updated, categoryId, readText("Название модели: "));
+            saveChanges(store, move(updated));
             cout << "Модель №" << id << " добавлена.\n";
             break;
         }
         case 3: {
             Id previous = 0;
-            for (const auto& entry : getProductsByCategory(db)) {
+            for (const auto& entry : getProductsByCategory(store)) {
                 if (entry.productId != previous) {
                     cout << "   " << entry.productId << "  " << entry.model << " · " << entry.category << '\n';
                     previous = entry.productId;
@@ -355,48 +313,50 @@ void runCommand(sqlite3* db, int64_t choice) {
             const Id productId = readNumber("Номер модели: ");
             const string color = readText("Цвет: ");
             const string size = readText("Размер: ");
-            const Id id = addVariant(db, productId, color, size, readPrice());
+            Store updated = store;
+            const Id id = addVariant(updated, productId, color, size, readPrice());
+            saveChanges(store, move(updated));
             cout << "Вариант №" << id << " добавлен.\n";
             break;
         }
         case 4:
-            showCatalog(db);
+            showCatalog(store);
             break;
         case 5:
-            registerCustomer(db);
+            registerCustomer(store);
             break;
         case 6:
-            showCustomers(db);
+            showCustomers(store);
             break;
         // У прихода и списания одинаковые вопросы. Номер команды определяет, прибавить количество или вычесть.
         case 7:
         case 8: {
-            showVariants(getProductsByCategory(db));
+            showVariants(getProductsByCategory(store));
             const Id variantId = readNumber("Номер варианта: ");
             const Quantity quantity = readNumber("Количество: ");
             if (choice == 7) {
-                receiveStock(db, variantId, quantity);
-            } else if (!writeOffStock(db, variantId, quantity)) {
+                receiveStock(store, variantId, quantity);
+            } else if (!writeOffStock(store, variantId, quantity)) {
                 cout << "Недостаточно товара для списания.\n";
                 break;
             }
-            cout << "Движение записано. Остаток: " << getStock(db, variantId) << " шт.\n";
+            cout << "Движение записано. Остаток: " << getStock(store, variantId) << " шт.\n";
             break;
         }
         case 9: {
-            showVariants(getProductsByCategory(db));
-            const Quantity stock = getStock(db, readNumber("Номер варианта: "));
+            showVariants(getProductsByCategory(store));
+            const Quantity stock = getStock(store, readNumber("Номер варианта: "));
             cout << "Остаток: " << stock << " шт.\n";
             break;
         }
         case 10:
-            checkout(db);
+            checkout(store);
             break;
         case 11:
-            showHistory(db);
+            showHistory(store);
             break;
         case 12: {
-            const auto recent = getRecentReceipts(db, hasInteractiveMenu() ? -1 : 8);
+            const auto recent = getRecentReceipts(store, hasInteractiveMenu() ? -1 : 8);
             if (recent.empty()) {
                 cout << "Чеков пока нет. Чтобы оформить первую продажу, введите 10.\n";
                 break;
@@ -404,7 +364,7 @@ void runCommand(sqlite3* db, int64_t choice) {
             if (hasInteractiveMenu()) {
                 const auto id = chooseReceipt(recent);
                 if (!id) throw BackToMenu{};
-                showAndSaveReceipt(db, *id);
+                showAndSaveReceipt(store, *id);
                 break;
             }
             cout << "\nПОСЛЕДНИЕ ЧЕКИ\n";
@@ -412,14 +372,14 @@ void runCommand(sqlite3* db, int64_t choice) {
                 cout << "   " << receipt.id << "  " << receipt.customer << " · " << receipt.date
                      << " · " << formatMoney(receipt.total) << '\n';
             }
-            showAndSaveReceipt(db, readNumber("Номер чека (можно ввести и более ранний) > "));
+            showAndSaveReceipt(store, readNumber("Номер чека (можно ввести и более ранний) > "));
             break;
         }
         case 13:
-            showMovements(db);
+            showMovements(store);
             break;
         case 14:
-            cout << (exportShop(db, "shop.txt") ? "Выгрузка сохранена в shop.txt.\n"
+            cout << (exportShop(store, "shop.txt") ? "Выгрузка сохранена в shop.txt.\n"
                                                      : "Не удалось записать shop.txt.\n");
             break;
         default:
@@ -429,18 +389,16 @@ void runCommand(sqlite3* db, int64_t choice) {
 } // namespace
 
 int main() {
-#ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
-#endif
+    configureTerminal();
     try {
-        // Одно подключение обслуживает все команды и закрывается при любом выходе из main.
-        const unique_ptr<sqlite3, decltype(&closeDatabase)> db(openDatabase("shop.db"), closeDatabase);
-        ensureStarterCatalog(db.get());
+        StoreLock lock;
+        Store store = loadStore();
+        ensureStarterCatalog(store);
         const bool interactive = hasInteractiveMenu();
         bool welcome = interactive;
         if (!interactive) {
-            showMenu();
-            if (getCategories(db.get()).empty()) {
+            showTextMenu();
+            if (getCategories(store).empty()) {
                 cout << "\nКаталог пока пуст. Начните с 1 — создать категорию.\n";
             }
         }
@@ -451,11 +409,11 @@ int main() {
                     welcome = false;
                     choice = 10;
                 } else if (interactive) {
-                    choice = chooseAction(getCategories(db.get()).empty());
+                    choice = chooseAction(getCategories(store).empty());
                 } else {
                     const string command = readText("\nEnter — продажа · ? — меню · номер действия > ", true);
                     if (command == "?") {
-                        showAllActions();
+                        showTextMenu(true);
                         continue;
                     }
                     choice = command.empty() ? 10 : parseNumber(command);
@@ -463,10 +421,9 @@ int main() {
                 if (choice == 0) {
                     return 0;
                 }
-                // get() передаёт указатель на открытое соединение. Владельцем соединения остаётся main.
-                runCommand(db.get(), choice);
+                runCommand(store, choice);
             } catch (const BackToMenu&) {
-                if (!interactive) showMenu();
+                if (!interactive) showTextMenu();
                 continue;
             } catch (const exception& error) {
                 // Ошибка одной команды позволяет вернуться к выбору действия.

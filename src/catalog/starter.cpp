@@ -1,10 +1,7 @@
 #include "catalog.hpp"
 #include "../database/database.hpp"
 #include "../stock/stock.hpp"
-
-#include <map>
-#include <set>
-#include <tuple>
+#include <utility>
 
 namespace {
 struct StarterItem {
@@ -31,33 +28,42 @@ constexpr StarterItem collection[] = {
     {"Одежда", "Поло Web", "Молочный", "M", 42000, 5},
     {"Одежда", "Поло Web", "Тёмно-синий", "L", 42000, 4},
 };
-} // namespace
 
-void ensureStarterCatalog(sqlite3* db) {
-    Transaction transaction(db);
-    Statement version(db, "PRAGMA user_version");
-    version.next();
-    if (version.integer(0) >= 1) return;
-
-    std::map<std::string, Id> categories;
-    std::map<std::pair<Id, std::string>, Id> models;
-    std::set<std::tuple<Id, std::string, std::string>> variants;
-    for (const auto& category : getCategories(db)) categories.emplace(category.name, category.id);
-    for (const auto& entry : getProductsByCategory(db)) {
-        models.emplace(std::make_pair(categories.at(entry.category), entry.model), entry.productId);
-        if (entry.variantId) variants.emplace(entry.productId, entry.color, entry.size);
-    }
-
-    for (const auto& item : collection) {
-        Id& category = categories[item.category];
-        if (!category) category = addCategory(db, item.category);
-        Id& model = models[{category, item.model}];
-        if (!model) model = addProduct(db, category, item.model);
-        if (variants.emplace(model, item.color, item.size).second) {
-            const Id variant = addVariant(db, model, item.color, item.size, item.rubles * 100);
-            recordReceipt(db, variant, item.stock);
+Id findOrAddCategory(Store& store, const char* name) {
+    for (const Category& category : getCategories(store)) {
+        if (category.name == name) {
+            return category.id;
         }
     }
-    executeSql(db, "PRAGMA user_version = 1");
-    transaction.commit();
+    return addCategory(store, name);
+}
+
+void addMissingItem(Store& store, const StarterItem& item) {
+    const Id categoryId = findOrAddCategory(store, item.category);
+    Id productId = 0;
+    for (const CatalogEntry& entry : getProductsByCategory(store, categoryId)) {
+        if (entry.model == item.model) {
+            productId = entry.productId;
+            // Существующий вариант сохраняет свою цену и фактический остаток.
+            if (entry.variantId != 0 && entry.color == item.color && entry.size == item.size) {
+                return;
+            }
+        }
+    }
+    if (productId == 0) {
+        productId = addProduct(store, categoryId, item.model);
+    }
+    const Id variantId = addVariant(store, productId, item.color, item.size, item.rubles * 100);
+    recordReceipt(store, variantId, item.stock);
+}
+} // namespace
+
+void ensureStarterCatalog(Store& store) {
+    if (store.catalogVersion >= 1) return;
+    Store updated = store;
+    for (const StarterItem& item : collection) {
+        addMissingItem(updated, item);
+    }
+    updated.catalogVersion = 1;
+    saveChanges(store, std::move(updated));
 }

@@ -1,6 +1,9 @@
+import csv
+import io
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -11,6 +14,36 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "build" / ("store-console.exe" if os.name == "nt" else "store-console")
 
 
+EMPTY_STORE = """SHOP_DATA 1 1
+[categories: id, name]
+
+[products: id, category_id, model]
+
+[variants: id, product_id, color, size, price_kopecks, stock]
+
+[customers: id, name, email]
+
+[orders: id, customer_id, created_at]
+
+[order_items: order_id, variant_id, quantity, unit_price_kopecks]
+
+[stock_movements: id, variant_id, order_id_or_0, kind, delta, before, after, created_at]
+
+END
+"""
+
+
+def read_table(path, table):
+    text = path.read_text(encoding="utf-8")
+    section = text.split(f"\n[{table}: ", 1)[1].split("\n", 1)[1]
+    rows = []
+    for row in csv.reader(io.StringIO(section), delimiter="\t", escapechar="\\", doublequote=False):
+        if not row:
+            break
+        rows.append(row)
+    return rows
+
+
 class StoreTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -19,8 +52,8 @@ class StoreTest(unittest.TestCase):
         self.receipt = self.folder / "receipts" / "receipt_1.txt"
         self.export = self.folder / "shop.txt"
         # Эти сценарии используют свой небольшой каталог с известными ценами и ID.
-        with closing(sqlite3.connect(self.folder / "shop.db")) as db:
-            db.execute("PRAGMA user_version = 1")
+        self.data = self.folder / "shop-data.txt"
+        self.data.write_text(EMPTY_STORE, encoding="utf-8", newline="\n")
         self.menu(1, "Обувь", 2, 1, "Лоферы",
                   3, 1, "Чёрный", "42", "350,50", 3, 1, "Белый", "42", "100",
                   7, 1, 10, 5, "Анна Иванова", "anna@example.com")
@@ -41,21 +74,21 @@ class StoreTest(unittest.TestCase):
         self.assertIn("Выгрузка сохранена", self.menu(14))
         return self.export.read_bytes()
 
-    def rows(self, sql):
-        with closing(sqlite3.connect(self.folder / "shop.db")) as db:
-            return db.execute(sql).fetchall()
+    def rows(self, table):
+        return read_table(self.data, table)
 
     def test_upgrade_preserves_existing_stock_and_receipt(self):
         self.menu(10, 1, 1, 2, 0)
         receipt = self.receipt.read_bytes()
         self.menu(1, "Сумки", 2, 2, "Сумка Jackie", 3, 2, "Бордовый", "Средняя", "123")
-        with closing(sqlite3.connect(self.folder / "shop.db")) as db:
-            db.execute("PRAGMA user_version = 0")
+        text = self.data.read_text(encoding="utf-8").replace("SHOP_DATA 1 1", "SHOP_DATA 1 0", 1)
+        self.data.write_text(text, encoding="utf-8", newline="\n")
         self.menu(12, 1)
         self.assertEqual(self.receipt.read_bytes(), receipt)
-        self.assertEqual(self.rows("SELECT price, stock FROM variants WHERE id IN (1, 3) ORDER BY id"),
-                         [(35050, 8), (12300, 0)])
-        self.assertEqual(self.rows("SELECT count(*) FROM variants"), [(14,)])
+        variants = self.rows("variants")
+        self.assertEqual([row[4:] for row in variants if row[0] in ("1", "3")],
+                         [["35050", "8"], ["12300", "0"]])
+        self.assertEqual(len(variants), 14)
         before = self.snapshot()
         self.assertEqual(self.snapshot(), before)
 
@@ -64,9 +97,9 @@ class StoreTest(unittest.TestCase):
         receipt = self.receipt.read_text(encoding="utf-8")
         for expected in ("Анна Иванова", "2 шт. × 350,50 ₽ = 701,00 ₽", "10 → 8 шт."):
             self.assertIn(expected, receipt)
-        self.assertEqual(self.rows("SELECT stock FROM variants ORDER BY id"), [(8,), (0,)])
-        self.assertEqual(self.rows("SELECT delta, order_id FROM stock_movements ORDER BY id"),
-                         [(10, None), (-2, 1)])
+        self.assertEqual([row[5] for row in self.rows("variants")], ["8", "0"])
+        self.assertEqual([(row[4], row[2]) for row in self.rows("stock_movements")],
+                         [("10", "0"), ("-2", "1")])
         before = self.snapshot()
         # Вариант 1 уже списан внутри транзакции к моменту отказа по варианту 2.
         self.menu(10, 1, 1, 2, 2, 1, 0, error="Недостаточно товара для варианта №2")
@@ -75,6 +108,15 @@ class StoreTest(unittest.TestCase):
         self.assertIn("Остаток: 8 шт.", after_restart)
         self.assertIn(receipt, after_restart)
         self.assertEqual(self.receipt.read_text(encoding="utf-8"), receipt)
+
+    def test_repeated_variant_becomes_one_order_line(self):
+        self.menu(7, 2, 1)
+        self.assertIn("Покупка №1 оформлена", self.menu(10, 1, 2, 1, 1, 1, 1, 2, 0))
+        self.assertEqual([row[1:3] for row in self.rows("order_items")],
+                         [["1", "3"], ["2", "1"]])
+        self.assertEqual([(row[1], row[4]) for row in self.rows("stock_movements") if row[3] == "sale"],
+                         [("1", "-3"), ("2", "-1")])
+        self.assertIn("Итого: 1151,50 ₽", self.receipt.read_text(encoding="utf-8"))
 
     def test_retry_receipt_and_export(self):
         self.menu(10, 1, 1, 2, 0)
@@ -99,9 +141,8 @@ class StoreTest(unittest.TestCase):
         self.assertIn("Покупок пока нет.", self.menu(11, 1))
         self.menu(11, 2, error="Покупатель не найден")
         self.menu(7, 2, 1, 10, 1, 1, 2, 2, 1, 0)
-        with closing(sqlite3.connect(self.folder / "shop.db")) as db:
-            db.execute("UPDATE variants SET price = 99999 WHERE id = 1")
-            db.commit()
+        text = self.data.read_text(encoding="utf-8")
+        self.data.write_text(text.replace("\t35050\t8\n", "\t99999\t8\n"), encoding="utf-8", newline="\n")
         self.menu(10, 1, 1, 1, 0)
         history = self.menu(11, 1)
         for number, total in ((1, "801,00 ₽"), (2, "999,99 ₽")):
@@ -111,10 +152,11 @@ class StoreTest(unittest.TestCase):
     def test_price_input(self):
         for size, price in enumerate(("350,5", "350.50", "350,50"), start=43):
             self.menu(3, 1, "Чёрный", size, price)
-        for price in ("350,", "350,501", "92233720368547758,08"):
+        for price in ("350,", "350,501", "350,5шт", "+350", "92233720368547758,08"):
             self.menu(3, 1, "Чёрный", 46, price, error="Ошибка:")
-        self.assertEqual(self.rows("SELECT price FROM variants WHERE id > 2 ORDER BY id"),
-                         [(35050,), (35050,), (35050,)])
+        self.menu(3, 1, "Чёрный", 46, "92233720368547758,07")
+        self.assertEqual([row[4] for row in self.rows("variants") if int(row[0]) > 2],
+                         ["35050", "35050", "35050", "9223372036854775807"])
 
     def test_guided_sale_and_cancel(self):
         before = self.snapshot()
@@ -136,8 +178,17 @@ class StoreTest(unittest.TestCase):
         self.assertIn("Недостаточно товара", self.menu(8, 1, 11))
         self.assertEqual(self.snapshot(), before)
         self.assertIn("Остаток: 0 шт.", self.menu(8, 1, 10))
-        self.assertEqual(self.rows("SELECT delta, stock_after FROM stock_movements ORDER BY id"),
-                         [(10, 10), (-10, 0)])
+        self.assertEqual([(row[4], row[6]) for row in self.rows("stock_movements")],
+                         [("10", "10"), ("-10", "0")])
+
+    def test_incomplete_file_is_not_overwritten(self):
+        incomplete = self.data.read_bytes().removesuffix(b"END\n")
+        self.data.write_bytes(incomplete)
+        run = subprocess.run([PROGRAM], cwd=self.folder, input="0\n", capture_output=True,
+                             encoding="utf-8", timeout=10)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Не удалось прочитать shop-data.txt", run.stderr)
+        self.assertEqual(self.data.read_bytes(), incomplete)
 
 
 class StarterCatalogTest(unittest.TestCase):
@@ -155,16 +206,73 @@ class StarterCatalogTest(unittest.TestCase):
             self.assertIn("Регистрация покупателя", screen)
             self.assertIn("Покупка №1 оформлена", screen)
             run("0\n")
-            with closing(sqlite3.connect(folder / "shop.db")) as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM categories").fetchone(), (4,))
-                self.assertEqual(db.execute("SELECT count(*) FROM products").fetchone(), (8,))
-                self.assertEqual(db.execute("SELECT count(*) FROM variants").fetchone(), (12,))
-                self.assertEqual(db.execute("SELECT stock FROM variants WHERE id=1").fetchone(), (2,))
-                self.assertEqual(db.execute("SELECT count(*) FROM stock_movements WHERE kind='receipt'").fetchone(), (12,))
+            data = folder / "shop-data.txt"
+            self.assertEqual(len(read_table(data, "categories")), 4)
+            self.assertEqual(len(read_table(data, "products")), 8)
+            self.assertEqual(len(read_table(data, "variants")), 12)
+            self.assertEqual(read_table(data, "variants")[0][5], "2")
+            self.assertEqual(sum(row[3] == "receipt" for row in read_table(data, "stock_movements")), 12)
+            self.assertFalse((folder / "shop.db").exists())
             receipt = (folder / "receipts/receipt_1.txt").read_text(encoding="utf-8")
             self.assertIn("Сумка Jackie", receipt)
             self.assertIn("165000,00 ₽", receipt)
             self.assertIn("Анна", receipt)
+
+
+class MigrationTest(unittest.TestCase):
+    def test_legacy_purchase_and_stock_survive_migration_and_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / "shop.db"
+            with closing(sqlite3.connect(source)) as db:
+                db.executescript("""
+                    PRAGMA user_version=1;
+                    CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT);
+                    CREATE TABLE products (id INTEGER PRIMARY KEY, category_id INTEGER, model TEXT);
+                    CREATE TABLE variants (id INTEGER PRIMARY KEY, product_id INTEGER, color TEXT, size TEXT,
+                                           price INTEGER, stock INTEGER);
+                    CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT);
+                    CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, created_at TEXT);
+                    CREATE TABLE order_items (order_id INTEGER, variant_id INTEGER, quantity INTEGER,
+                                              unit_price INTEGER);
+                    CREATE TABLE stock_movements (id INTEGER PRIMARY KEY, variant_id INTEGER,
+                                                  order_id INTEGER, kind TEXT, delta INTEGER,
+                                                  stock_before INTEGER, stock_after INTEGER, created_at TEXT);
+                    INSERT INTO categories VALUES (3, 'Обувь');
+                    INSERT INTO products VALUES (6, 3, 'Лоферы');
+                    INSERT INTO variants VALUES (7, 6, 'Чёрный', '42', 45000, 8);
+                    INSERT INTO orders VALUES (12, 8, '2026-12-09T21:35:21Z');
+                    INSERT INTO order_items VALUES (12, 7, 2, 35050);
+                    INSERT INTO stock_movements VALUES (13, 7, NULL, 'receipt', 10, 0, 10, '2026-12-09T21:30:00Z');
+                    INSERT INTO stock_movements VALUES (14, 7, 12, 'sale', -2, 10, 8, '2026-12-09T21:35:21Z');
+                """)
+                db.execute("INSERT INTO customers VALUES (8, ?, ?)", ('Анна "А" \\ Иванова', "anna@example.com"))
+                db.commit()
+            old_bytes = source.read_bytes()
+            script = ROOT / "tools" / "migrate_shop.py"
+            command = [sys.executable, "-X", "utf8", script, source]
+            subprocess.run(command, capture_output=True, check=True, timeout=10)
+            data = folder / "shop-data.txt"
+            before = data.read_bytes()
+            retry = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(retry.returncode, 1)
+            self.assertEqual(data.read_bytes(), before)
+
+            def menu(answers):
+                result = subprocess.run([PROGRAM], cwd=folder, input=answers, encoding="utf-8",
+                                        capture_output=True, check=True, timeout=10)
+                self.assertEqual(result.stderr, "")
+                return result.stdout
+
+            output = menu("9\n7\n12\n12\n0\n")
+            for expected in ('Остаток: 8 шт.', 'Анна "А" \\ Иванова', 'Итого: 701,00 ₽', '10 → 8'):
+                self.assertIn(expected, output)
+            receipt = folder / "receipts/receipt_12.txt"
+            original_receipt = receipt.read_bytes()
+            self.assertIn("Покупка №13 оформлена", menu("10\n8\n7\n1\n0\n0\n"))
+            self.assertIn("Остаток: 7 шт.", menu("9\n7\n12\n12\n0\n"))
+            self.assertEqual(receipt.read_bytes(), original_receipt)
+            self.assertEqual(source.read_bytes(), old_bytes)
 
 
 if __name__ == "__main__":

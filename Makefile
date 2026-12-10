@@ -1,6 +1,5 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wpedantic
-LDLIBS ?= -lsqlite3
 PYTHON ?= python3
 
 SOURCES := $(wildcard src/*/*.cpp)

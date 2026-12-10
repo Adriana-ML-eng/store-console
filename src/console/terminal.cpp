@@ -84,6 +84,15 @@ int readKey() {
 #endif
 }
 
+bool isEnterKey(int key) {
+    return key == '\r' || key == '\n';
+}
+
+bool isExitKey(int key) {
+    // Конец ввода, Ctrl+C, Ctrl+D или Ctrl+Z в режиме чтения клавиш.
+    return key == quit || key == 3 || key == 4 || key == 26;
+}
+
 bool hasInteractiveMenu() {
     static const bool enabled = enableTerminal();
     return enabled;
@@ -102,4 +111,50 @@ ScreenSize screenSize() {
         return {size.ws_col, size.ws_row};
 #endif
     return {80, 25};
+}
+
+void configureTerminal() {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+}
+
+void clearScreen() {
+    cout << "\033[H\033[2J";
+}
+
+string readLine() {
+#ifdef _WIN32
+    // Читаем клавиатуру как UTF-16. При перенаправленном stdin остаётся обычный UTF-8.
+    const HANDLE keyboard = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode;
+    if (GetConsoleMode(keyboard, &mode)) {
+        wstring line;
+        wchar_t chunk[256];
+        do {
+            DWORD count = 0;
+            if (!ReadConsoleW(keyboard, chunk, 256, &count, nullptr) || count == 0) {
+                throw EndOfInput{};
+            }
+            line.append(chunk, count);
+        } while (line.back() != L'\n');
+        if (line.front() == L'\x1a') {
+            throw EndOfInput{};
+        }
+        line.pop_back();
+        if (line.empty()) {
+            return {};
+        }
+        const int length = static_cast<int>(line.size());
+        const int bytes = WideCharToMultiByte(CP_UTF8, 0, line.data(), length, nullptr, 0, nullptr, nullptr);
+        string text(bytes, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, line.data(), length, text.data(), bytes, nullptr, nullptr);
+        return text;
+    }
+#endif
+    string input;
+    if (!getline(cin, input)) {
+        throw EndOfInput{};
+    }
+    return input;
 }

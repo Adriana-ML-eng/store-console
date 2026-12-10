@@ -10,9 +10,6 @@
 using namespace std;
 
 namespace {
-bool acceptKey(int key) { return key == '\r' || key == '\n'; }
-bool cancelKey(int key) { return key == back || key == quit || key == 3 || key == 4 || key == 26; }
-
 // Выравниваем русские подписи по символам UTF-8. Управляющие знаки из базы
 // не должны перемещать курсор или разрывать строку экранной таблицы.
 string cell(const string& value, int width) {
@@ -43,15 +40,16 @@ optional<int> pick(const string& title, const vector<string>& labels, int select
         const auto size = screenSize();
         const int rows = max(1, size.rows - 7);
         const int first = windowStart(selected, static_cast<int>(labels.size()), rows);
-        cout << "\033[H\033[2J  " << highlight() << title << endHighlight() << "\n\n";
+        clearScreen();
+        cout << "  " << highlight() << title << endHighlight() << "\n\n";
         for (int i = first; i < min(static_cast<int>(labels.size()), first + rows); ++i) {
             cout << (i == selected ? highlight() : "") << (i == selected ? "  ▸ " : "    ")
                  << cell(labels[i], max(1, min(76, size.columns - 6))) << endHighlight() << '\n';
         }
         cout << "\n  ↑ ↓  выбрать    Enter  открыть    Esc  назад" << flush;
         const int key = readKey();
-        if (cancelKey(key)) return nullopt;
-        if (acceptKey(key)) return selected;
+        if (key == back || isExitKey(key)) return nullopt;
+        if (isEnterKey(key)) return selected;
         if (key == up || key == down) moveSelection(selected, key, static_cast<int>(labels.size()));
     }
 }
@@ -59,20 +57,38 @@ optional<int> pick(const string& title, const vector<string>& labels, int select
 string itemName(const CatalogEntry& e) { return e.model + " · " + e.color + " · " + e.size; }
 enum class Focus { catalog, cart, actions };
 
+struct BasketLine {
+    int productIndex;
+    Quantity quantity;
+};
+
 struct Basket {
-    vector<Quantity> quantities;
+    // Порядок позиций совпадает с порядком товаров в каталоге.
+    vector<BasketLine> lines;
     Money total = 0;
 
-    string change(int index, const CatalogEntry& item, bool add) {
-        auto& quantity = quantities[index];
+    string change(int productIndex, const CatalogEntry& item, bool add) {
+        size_t row = 0;
+        while (row < lines.size() && lines[row].productIndex < productIndex) {
+            ++row;
+        }
+        const bool inBasket = row < lines.size() && lines[row].productIndex == productIndex;
         if (add) {
+            const Quantity quantity = inBasket ? lines[row].quantity : 0;
             if (quantity >= item.stock) return "Достигнут остаток на складе.";
             if (item.price > numeric_limits<Money>::max() - total) return "Сумма превышает допустимую.";
-            ++quantity;
+            if (inBasket) {
+                ++lines[row].quantity;
+            } else {
+                lines.insert(lines.begin() + row, {productIndex, 1});
+            }
             total += item.price;
-        } else if (quantity > 0) {
-            --quantity;
+        } else if (inBasket) {
+            --lines[row].quantity;
             total -= item.price;
+            if (lines[row].quantity == 0) {
+                lines.erase(lines.begin() + row);
+            }
         }
         return {};
     }
@@ -85,8 +101,25 @@ struct Selection {
     int action = 0;
 };
 
+string productRow(const vector<CatalogEntry>& products, int index, const Selection& sel) {
+    if (index >= static_cast<int>(products.size())) return {};
+    const string marker = index == sel.product && sel.focus == Focus::catalog ? "▸ " : "  ";
+    return marker + itemName(products[index]);
+}
+
+string basketRow(const vector<CatalogEntry>& products, const Basket& basket, int index,
+                 const Selection& sel) {
+    if (basket.lines.empty() && index == 0) return "Корзина пуста";
+    if (index >= static_cast<int>(basket.lines.size())) return {};
+
+    const BasketLine& line = basket.lines[index];
+    const CatalogEntry& item = products[line.productIndex];
+    const string marker = index == sel.line && sel.focus == Focus::cart ? "▸ " : "  ";
+    return marker + to_string(line.quantity) + " × " + formatMoney(item.price) + "  " + itemName(item);
+}
+
 void drawSale(const Customer& buyer, const vector<CatalogEntry>& products, const Basket& basket,
-              const vector<int>& lines, const Selection& sel, const string& notice) {
+              const Selection& sel, const string& notice) {
     const auto size = screenSize();
     const bool wide = size.columns >= 72;
     const int width = max(12, min(116, size.columns - 4));
@@ -94,34 +127,28 @@ void drawSale(const Customer& buyer, const vector<CatalogEntry>& products, const
     const int rightWidth = wide ? width - leftWidth - 3 : width;
     const int rows = clamp((size.rows - 12) / (wide ? 1 : 2), 1, 10);
     const int firstProduct = windowStart(sel.product, static_cast<int>(products.size()), rows);
-    const int firstLine = windowStart(sel.line, static_cast<int>(lines.size()), rows);
-    const auto productRow = [&](int row) {
-        const int i = firstProduct + row;
-        if (i >= static_cast<int>(products.size())) return string{};
-        return string(i == sel.product && sel.focus == Focus::catalog ? "▸ " : "  ") + itemName(products[i]);
-    };
-    const auto cartRow = [&](int row) {
-        const int i = firstLine + row;
-        if (i >= static_cast<int>(lines.size())) return string(lines.empty() && row == 0 ? "Корзина пуста" : "");
-        const int index = lines[i];
-        const auto quantity = basket.quantities[index];
-        return string(i == sel.line && sel.focus == Focus::cart ? "▸ " : "  ")
-               + to_string(quantity) + " × " + formatMoney(products[index].price) + "  " + itemName(products[index]);
-    };
-    cout << "\033[H\033[2J  " << highlight() << "GUCCI  /  КАССА" << endHighlight() << "   /   Новая продажа\n  "
+    const int firstLine = windowStart(sel.line, static_cast<int>(basket.lines.size()), rows);
+    clearScreen();
+    cout << "  " << highlight() << "GUCCI  /  КАССА" << endHighlight() << "   /   Новая продажа\n  "
          << cell("Покупатель: " + buyer.name, width) << "\n\n  " << cell(sel.focus == Focus::catalog ? "▸ ТОВАРЫ" : "ТОВАРЫ", leftWidth);
     if (wide) cout << " │ " << (sel.focus == Focus::cart ? "▸ КОРЗИНА" : "КОРЗИНА");
     cout << '\n';
     for (int row = 0; row < rows; ++row) {
-        cout << "  " << cell(productRow(row), leftWidth);
-        if (wide) cout << " │ " << cell(cartRow(row), rightWidth);
+        cout << "  " << cell(productRow(products, firstProduct + row, sel), leftWidth);
+        if (wide) cout << " │ " << cell(basketRow(products, basket, firstLine + row, sel), rightWidth);
         cout << '\n';
     }
     if (!wide) {
         cout << (sel.focus == Focus::cart ? "  ▸ КОРЗИНА\n" : "  КОРЗИНА\n");
-        for (int row = 0; row < rows; ++row) cout << "  " << cell(cartRow(row), rightWidth) << '\n';
+        for (int row = 0; row < rows; ++row) {
+            cout << "  " << cell(basketRow(products, basket, firstLine + row, sel), rightWidth) << '\n';
+        }
     }
-    const auto& item = products[sel.focus == Focus::cart && !lines.empty() ? lines[sel.line] : sel.product];
+    int productIndex = sel.product;
+    if (sel.focus == Focus::cart && !basket.lines.empty()) {
+        productIndex = basket.lines[sel.line].productIndex;
+    }
+    const CatalogEntry& item = products[productIndex];
     cout << "  " << formatMoney(item.price) << " / шт. · на складе " << item.stock
          << "\n  " << highlight() << "К оплате: " << formatMoney(basket.total) << endHighlight() << "\n\n  ";
     const char* actions[] = {"Оформить", "Сменить покупателя", "Отмена"};
@@ -147,8 +174,8 @@ optional<int> chooseSaleCustomer(const vector<Customer>& customers) {
     return pick("GUCCI  /  Покупатель", names);
 }
 
-optional<Id> registerSale(sqlite3* db, const vector<Customer>& customers,
-                          const vector<CatalogEntry>& catalog, int buyer) {
+optional<Sale> prepareRegisterSale(const vector<Customer>& customers,
+                                   const vector<CatalogEntry>& catalog, int buyer) {
     MenuScreen screen;
     if (!screen.active) return nullopt;
     vector<string> names;
@@ -156,18 +183,15 @@ optional<Id> registerSale(sqlite3* db, const vector<Customer>& customers,
     vector<CatalogEntry> products;
     for (const auto& item : catalog) if (item.variantId != 0) products.push_back(item);
     if (products.empty()) return nullopt;
-    Basket basket{vector<Quantity>(products.size())};
+    Basket basket;
     Selection sel;
     string notice;
     for (;;) {
-        vector<int> lines;
-        for (int i = 0; i < static_cast<int>(products.size()); ++i)
-            if (basket.quantities[i]) lines.push_back(i);
-        sel.line = min(sel.line, max(0, static_cast<int>(lines.size()) - 1));
-        drawSale(customers[buyer], products, basket, lines, sel, notice);
+        sel.line = min(sel.line, max(0, static_cast<int>(basket.lines.size()) - 1));
+        drawSale(customers[buyer], products, basket, sel, notice);
         const int key = readKey();
         notice.clear();
-        if (key == quit || key == 3 || key == 4 || key == 26) return nullopt;
+        if (isExitKey(key)) return nullopt;
         if (key == back) {
             if (sel.focus != Focus::catalog) { sel.focus = Focus::catalog; continue; }
             const auto previous = pick("Выберите покупателя", names, buyer);
@@ -179,26 +203,30 @@ optional<Id> registerSale(sqlite3* db, const vector<Customer>& customers,
         } else if (key == leftKey || key == rightKey) {
             if (sel.focus == Focus::actions) sel.action = (sel.action + (key == rightKey ? 1 : 2)) % 3;
             else sel.focus = key == rightKey ? Focus::cart : Focus::catalog;
-        } else if (sel.focus == Focus::actions && acceptKey(key)) {
+        } else if (sel.focus == Focus::actions && isEnterKey(key)) {
             if (sel.action == 2) return nullopt;
             if (sel.action == 1) {
                 if (auto changed = pick("Сменить покупателя", names, buyer)) buyer = *changed;
-            } else if (lines.empty()) {
+            } else if (basket.lines.empty()) {
                 notice = "Добавьте хотя бы один товар.";
             } else {
-                vector<CartItem> cart;
-                for (int i : lines) cart.push_back({products[i].variantId, basket.quantities[i]});
-                return createOrder(db, customers[buyer].id, cart, basket.total);
+                Sale sale{customers[buyer].id, {}, basket.total};
+                for (const BasketLine& line : basket.lines) {
+                    sale.cart.push_back({products[line.productIndex].variantId, line.quantity});
+                }
+                return sale;
             }
         } else if (sel.focus != Focus::actions) {
             const bool inCart = sel.focus == Focus::cart;
-            if (inCart && lines.empty()) continue;
+            if (inCart && basket.lines.empty()) continue;
             if (key == up || key == down) {
                 moveSelection(inCart ? sel.line : sel.product, key,
-                              static_cast<int>(inCart ? lines.size() : products.size()));
-            } else if (acceptKey(key) || key == '+' || key == '-' || key == '=') {
-                const int index = inCart ? lines[sel.line] : sel.product;
-                notice = basket.change(index, products[index], acceptKey(key) ? !inCart : key != '-');
+                              static_cast<int>(inCart ? basket.lines.size() : products.size()));
+            } else if (isEnterKey(key) || key == '+' || key == '-' || key == '=') {
+                const int index = inCart ? basket.lines[sel.line].productIndex : sel.product;
+                // Enter добавляет товар в каталоге и убирает его в корзине.
+                const bool add = key == '+' || key == '=' || (isEnterKey(key) && !inCart);
+                notice = basket.change(index, products[index], add);
             }
         }
     }

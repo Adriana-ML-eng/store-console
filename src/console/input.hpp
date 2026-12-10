@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../types.hpp"
-#include <string_view>
+#include <string>
 
-std::int64_t parseNumber(std::string_view input);
-Money parsePrice(std::string_view input);
+std::int64_t parseNumber(const std::string& input);
+Money parsePrice(const std::string& input);

@@ -3,3 +3,6 @@
 /shop.txt
 /receipts/
 /build/
+/shop-data.txt
+/shop-data.txt.tmp.*/
+/shop-data.lock

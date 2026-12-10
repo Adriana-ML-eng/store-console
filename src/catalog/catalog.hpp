@@ -4,7 +4,9 @@
 #include <string>
 #include <vector>
 
-struct sqlite3;
+struct Store;
+
+void ensureStarterCatalog(Store& store);
 
 struct Category {
     Id id;
@@ -27,9 +29,9 @@ struct CatalogEntry {
     Quantity stock;
 };
 
-Id addCategory(sqlite3* db, const std::string& name);
-Id addProduct(sqlite3* db, Id categoryId, const std::string& model);
-Id addVariant(sqlite3* db, Id productId, const std::string& color,
+Id addCategory(Store& store, const std::string& name);
+Id addProduct(Store& store, Id categoryId, const std::string& model);
+Id addVariant(Store& store, Id productId, const std::string& color,
               const std::string& size, Money price);
-std::vector<Category> getCategories(sqlite3* db);
-std::vector<CatalogEntry> getProductsByCategory(sqlite3* db, Id categoryId = 0);
+std::vector<Category> getCategories(const Store& store);
+std::vector<CatalogEntry> getProductsByCategory(const Store& store, Id categoryId = 0);

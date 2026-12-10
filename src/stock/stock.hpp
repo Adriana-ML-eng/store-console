@@ -4,15 +4,16 @@
 #include <string>
 #include <vector>
 
-struct sqlite3;
+struct Store;
 
 // delta — изменение в штуках; before и after относятся к одной операции склада.
 struct StockMovement {
+    Id id;
     Id variantId;
-    // В результате выборки здесь 0 для прихода и ручного списания.
+    // Здесь 0 для прихода и ручного списания.
     Id orderId;
     std::string date;
-    // Значение SQLite: receipt, write_off или sale.
+    // Вид движения: receipt, write_off или sale.
     std::string kind;
     // Положительное число для поступления, отрицательное для расхода.
     Quantity delta;
@@ -20,9 +21,11 @@ struct StockMovement {
     Quantity after;
 };
 
-void receiveStock(sqlite3* db, Id variantId, Quantity quantity);
-bool writeOffStock(sqlite3* db, Id variantId, Quantity quantity);
-Quantity getStock(sqlite3* db, Id variantId);
-std::vector<StockMovement> getStockMovements(sqlite3* db, Id variantId = 0);
-// Вызывается при записи заказа внутри его транзакции.
-void recordSale(sqlite3* db, Id orderId, Id variantId, Quantity quantity);
+void receiveStock(Store& store, Id variantId, Quantity quantity);
+// Добавляет приход в состояние, подготовленное к сохранению.
+void recordReceipt(Store& store, Id variantId, Quantity quantity);
+bool writeOffStock(Store& store, Id variantId, Quantity quantity);
+Quantity getStock(const Store& store, Id variantId);
+std::vector<StockMovement> getStockMovements(const Store& store, Id variantId = 0);
+// Списывает товар в копии данных заказа перед её сохранением.
+void recordSale(Store& store, Id orderId, Id variantId, Quantity quantity);

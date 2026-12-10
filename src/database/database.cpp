@@ -1,187 +1,275 @@
 #include "database.hpp"
 
-#include <sqlite3.h>
-#include <stdexcept>
+#include <ctime>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <utility>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 using namespace std;
 
 namespace {
-// Схема создаётся при первом запуске. Повторное открытие существующей базы сохраняет её данные.
-constexpr char schema[] = R"sql(
-CREATE TABLE IF NOT EXISTS categories (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE CHECK(length(trim(name)) > 0)
-);
-CREATE TABLE IF NOT EXISTS products (
-    id INTEGER PRIMARY KEY,
-    category_id INTEGER NOT NULL REFERENCES categories(id),
-    model TEXT NOT NULL CHECK(length(trim(model)) > 0),
-    UNIQUE(category_id, model)
-);
-CREATE TABLE IF NOT EXISTS variants (
-    id INTEGER PRIMARY KEY,
-    product_id INTEGER NOT NULL REFERENCES products(id),
-    color TEXT NOT NULL CHECK(length(trim(color)) > 0),
-    size TEXT NOT NULL CHECK(length(trim(size)) > 0),
-    price INTEGER NOT NULL CHECK(price > 0),
-    stock INTEGER NOT NULL DEFAULT 0 CHECK(stock >= 0),
-    UNIQUE(product_id, color, size)
-);
-CREATE TABLE IF NOT EXISTS customers (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
-    email TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(trim(email)) > 0)
-);
-CREATE TABLE IF NOT EXISTS orders (
-    id INTEGER PRIMARY KEY,
-    customer_id INTEGER NOT NULL REFERENCES customers(id),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-CREATE TABLE IF NOT EXISTS order_items (
-    order_id INTEGER NOT NULL REFERENCES orders(id),
-    variant_id INTEGER NOT NULL REFERENCES variants(id),
-    quantity INTEGER NOT NULL CHECK(quantity > 0),
-    unit_price INTEGER NOT NULL CHECK(unit_price > 0),
-    PRIMARY KEY(order_id, variant_id)
-);
-CREATE TABLE IF NOT EXISTS stock_movements (
-    id INTEGER PRIMARY KEY,
-    variant_id INTEGER NOT NULL REFERENCES variants(id),
-    order_id INTEGER,
-    kind TEXT NOT NULL CHECK(kind IN ('receipt', 'write_off', 'sale')),
-    delta INTEGER NOT NULL,
-    stock_before INTEGER NOT NULL CHECK(stock_before >= 0),
-    stock_after INTEGER NOT NULL CHECK(stock_after >= 0),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    CHECK(stock_before + delta = stock_after),
-    CHECK((kind = 'receipt' AND delta > 0 AND order_id IS NULL) OR
-          (kind = 'write_off' AND delta < 0 AND order_id IS NULL) OR
-          (kind = 'sale' AND delta < 0 AND order_id IS NOT NULL)),
-    FOREIGN KEY(order_id, variant_id) REFERENCES order_items(order_id, variant_id),
-    UNIQUE(order_id, variant_id)
-);
-CREATE INDEX IF NOT EXISTS orders_by_customer ON orders(customer_id, id);
-CREATE INDEX IF NOT EXISTS movements_by_variant ON stock_movements(variant_id, id);
-)sql";
+constexpr char dataFile[] = "shop-data.txt";
+constexpr char lockFile[] = "shop-data.lock";
+constexpr char categoriesHeader[] = "[categories: id, name]";
+constexpr char productsHeader[] = "[products: id, category_id, model]";
+constexpr char variantsHeader[] = "[variants: id, product_id, color, size, price_kopecks, stock]";
+constexpr char customersHeader[] = "[customers: id, name, email]";
+constexpr char ordersHeader[] = "[orders: id, customer_id, created_at]";
+constexpr char itemsHeader[] = "[order_items: order_id, variant_id, quantity, unit_price_kopecks]";
+constexpr char movementsHeader[] = "[stock_movements: id, variant_id, order_id_or_0, kind, delta, before, after, created_at]";
 
-// Низкоуровневые вызовы SQLite возвращают числовые коды. Здесь ошибка становится исключением с текстом для меню.
-void check(sqlite3* db, int result) {
-    if (result != SQLITE_OK) {
-        throw runtime_error(string("SQLite: ") + sqlite3_errmsg(db));
-    }
-}
-} // namespace
-
-sqlite3* openDatabase(const string& path) {
-    sqlite3* db = nullptr;
-    // SQLite запишет адрес соединения в db через параметр &db; result отдельно сообщает исход открытия.
-    const int result = sqlite3_open(path.c_str(), &db);
-    try {
-        if (!db) {
-            throw runtime_error("Не удалось открыть базу данных.");
-        }
-        check(db, result);
-        // Даём другому процессу завершить запись и включаем внешние ключи для этого подключения.
-        check(db, sqlite3_busy_timeout(db, 5000));
-        executeSql(db, "PRAGMA foreign_keys = ON");
-        // Создание таблиц и индексов завершается целиком или откатывается при ошибке.
-        Transaction transaction(db);
-        executeSql(db, schema);
-        transaction.commit();
-        return db;
-    // Соединение могло открыться до сбоя настройки или создания таблиц. Освобождаем его и передаём ошибку выше.
-    } catch (...) {
-        closeDatabase(db);
-        throw;
-    }
+void require(bool correct) {
+    if (!correct) throw runtime_error("Не удалось прочитать shop-data.txt: проверьте формат и целостность файла.");
 }
 
-void closeDatabase(sqlite3* db) {
-    sqlite3_close_v2(db);
+void expectLine(istream& in, const string& expected) {
+    string line;
+    require(static_cast<bool>(getline(in, line)) && line == expected);
 }
 
-void executeSql(sqlite3* db, const char* sql) {
-    check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
-}
-
-// Подготовленный запрос владеет ресурсом SQLite до вызова деструктора Statement.
-Statement::Statement(sqlite3* db, const char* sql) {
-    check(db, sqlite3_prepare_v2(db, sql, -1, &statement_, nullptr));
-}
-
-Statement::~Statement() {
-    // Деструктор вызывается и при обычном выходе, и при исключении. SQLite может освободить память запроса.
-    sqlite3_finalize(statement_);
-}
-
-void Statement::bind(int index, int64_t value) {
-    // index обозначает место параметра в SQL (первое — 1), value содержит само число.
-    check(sqlite3_db_handle(statement_), sqlite3_bind_int64(statement_, index, value));
-}
-
-// SQLITE_TRANSIENT просит SQLite скопировать строку: вызывающий код может освободить её раньше запроса.
-void Statement::bind(int index, const string& value) {
-    check(sqlite3_db_handle(statement_),
-          sqlite3_bind_text64(statement_, index, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
-}
-
-// ROW означает очередную строку, DONE — конец результата; остальные коды сообщают об ошибке.
-bool Statement::next() {
-    const int result = sqlite3_step(statement_);
-    if (result == SQLITE_ROW) {
-        return true;
-    }
-    if (result != SQLITE_DONE) {
-        check(sqlite3_db_handle(statement_), result);
-    }
+bool hasRow(istream& in) {
+    const int first = in.peek();
+    require(first != char_traits<char>::eof());
+    if (first != '\n') return true;
+    in.get();
     return false;
 }
 
-void Statement::execute() {
-    // execute предназначен для команд записи без результата. Появление строки означает неверный способ вызова.
-    if (next()) {
-        throw logic_error("SQL-команда вернула строки вместо выполнения записи.");
+void finishRow(istream& in) {
+    require(in.get() == '\n');
+}
+
+template <typename Record>
+void appendRecord(vector<Record>& records, const Record& row) {
+    require(row.id > 0 && (records.empty() || records.back().id < row.id));
+    records.push_back(row);
+}
+} // namespace
+
+Store loadStore() {
+    if (!filesystem::exists(dataFile)) {
+        if (filesystem::exists("shop.db")) {
+            throw runtime_error("Найдена прежняя база shop.db. Выполните перенос через tools/migrate_shop.py.");
+        }
+        return {};
     }
-}
 
-// Метаданные результата нужны выгрузке, чтобы записать имена полей и правильно оформить текст.
-int Statement::columnCount() const {
-    return sqlite3_column_count(statement_);
-}
+    ifstream in(dataFile);
+    Store store;
+    string name;
+    int version;
+    require(static_cast<bool>(in >> name >> version >> store.catalogVersion));
+    require(name == "SHOP_DATA" && version == 1 && store.catalogVersion >= 0);
+    finishRow(in);
 
-const char* Statement::columnName(int column) const {
-    return sqlite3_column_name(statement_, column);
-}
-
-bool Statement::isText(int column) const {
-    return sqlite3_column_type(statement_, column) == SQLITE_TEXT;
-}
-
-int64_t Statement::integer(int column) const {
-    return sqlite3_column_int64(statement_, column);
-}
-
-string Statement::text(int column) const {
-    // SQLite владеет этим указателем. Создаём свою строку, пока результат запроса ещё доступен.
-    const auto* value = sqlite3_column_text(statement_, column);
-    return value ? string(reinterpret_cast<const char*>(value),
-                               sqlite3_column_bytes(statement_, column)) : string{};
-}
-
-// Для записи заранее занимаем блокировку, для чтения достаточно обычного BEGIN.
-Transaction::Transaction(sqlite3* db, bool write) : db_(db) {
-    executeSql(db_, write ? "BEGIN IMMEDIATE" : "BEGIN");
-}
-
-// При исключении или раннем выходе commit не вызван: отменяем промежуточные записи.
-Transaction::~Transaction() {
-    if (active_) {
-        sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+    expectLine(in, categoriesHeader);
+    while (hasRow(in)) {
+        Category row{};
+        in >> row.id >> quoted(row.name);
+        finishRow(in);
+        appendRecord(store.categories, row);
     }
+
+    expectLine(in, productsHeader);
+    while (hasRow(in)) {
+        Product row{};
+        in >> row.id >> row.categoryId >> quoted(row.name);
+        finishRow(in);
+        require(findById(store.categories, row.categoryId) != nullptr);
+        appendRecord(store.products, row);
+    }
+
+    expectLine(in, variantsHeader);
+    while (hasRow(in)) {
+        Variant row{};
+        in >> row.id >> row.productId >> quoted(row.color) >> quoted(row.size) >> row.price >> row.stock;
+        finishRow(in);
+        require(row.price > 0 && row.stock >= 0 && findById(store.products, row.productId) != nullptr);
+        appendRecord(store.variants, row);
+    }
+
+    expectLine(in, customersHeader);
+    while (hasRow(in)) {
+        Customer row{};
+        in >> row.id >> quoted(row.name) >> quoted(row.email);
+        finishRow(in);
+        appendRecord(store.customers, row);
+    }
+
+    expectLine(in, ordersHeader);
+    while (hasRow(in)) {
+        SavedOrder row{};
+        in >> row.id >> row.customerId >> quoted(row.date);
+        finishRow(in);
+        require(findById(store.customers, row.customerId) != nullptr);
+        appendRecord(store.orders, row);
+    }
+
+    expectLine(in, itemsHeader);
+    while (hasRow(in)) {
+        SavedItem row{};
+        in >> row.orderId >> row.variantId >> row.quantity >> row.price;
+        finishRow(in);
+        require(row.quantity > 0 && row.price > 0 && findById(store.orders, row.orderId) != nullptr &&
+                findById(store.variants, row.variantId) != nullptr);
+        if (!store.items.empty()) {
+            const SavedItem& last = store.items.back();
+            require(last.orderId < row.orderId || (last.orderId == row.orderId && last.variantId < row.variantId));
+        }
+        store.items.push_back(row);
+    }
+
+    expectLine(in, movementsHeader);
+    while (hasRow(in)) {
+        StockMovement row{};
+        in >> row.id >> row.variantId >> row.orderId >> quoted(row.kind) >> row.delta
+           >> row.before >> row.after >> quoted(row.date);
+        finishRow(in);
+        require(row.before >= 0 && row.after >= 0 && row.delta == row.after - row.before &&
+                findById(store.variants, row.variantId) != nullptr);
+        if (row.kind == "sale") {
+            require(row.delta < 0 && findById(store.orders, row.orderId) != nullptr);
+        } else {
+            require(row.orderId == 0 && ((row.kind == "receipt" && row.delta > 0) ||
+                                        (row.kind == "write_off" && row.delta < 0)));
+        }
+        appendRecord(store.movements, row);
+    }
+    expectLine(in, "END");
+    require(in.peek() == char_traits<char>::eof() && !in.bad());
+    return store;
 }
 
-void Transaction::commit() {
-    executeSql(db_, "COMMIT");
-    // До этой строки доходим после успешного COMMIT. При выходе деструктор увидит, что откат уже не требуется.
-    active_ = false;
+void writeTables(ostream& out, const Store& store) {
+    out << categoriesHeader << '\n';
+    for (const Category& row : store.categories) {
+        out << row.id << '\t' << quoted(row.name) << '\n';
+    }
+    out << '\n' << productsHeader << '\n';
+    for (const Product& row : store.products) {
+        out << row.id << '\t' << row.categoryId << '\t' << quoted(row.name) << '\n';
+    }
+    out << '\n' << variantsHeader << '\n';
+    for (const Variant& row : store.variants) {
+        out << row.id << '\t' << row.productId << '\t' << quoted(row.color) << '\t' << quoted(row.size)
+            << '\t' << row.price << '\t' << row.stock << '\n';
+    }
+    out << '\n' << customersHeader << '\n';
+    for (const Customer& row : store.customers) {
+        out << row.id << '\t' << quoted(row.name) << '\t' << quoted(row.email) << '\n';
+    }
+    out << '\n' << ordersHeader << '\n';
+    for (const SavedOrder& row : store.orders) {
+        out << row.id << '\t' << row.customerId << '\t' << quoted(row.date) << '\n';
+    }
+    out << '\n' << itemsHeader << '\n';
+    for (const SavedItem& row : store.items) {
+        out << row.orderId << '\t' << row.variantId << '\t' << row.quantity << '\t' << row.price << '\n';
+    }
+    out << '\n' << movementsHeader << '\n';
+    for (const StockMovement& row : store.movements) {
+        out << row.id << '\t' << row.variantId << '\t' << row.orderId << '\t' << quoted(row.kind)
+            << '\t' << row.delta << '\t' << row.before << '\t' << row.after << '\t' << quoted(row.date) << '\n';
+    }
+    out << '\n';
+}
+
+void saveChanges(Store& store, Store&& updated) {
+    ostringstream text;
+    text << "SHOP_DATA 1 " << updated.catalogVersion << '\n';
+    writeTables(text, updated);
+    text << "END\n";
+    if (!saveText(dataFile, text.str())) {
+        throw runtime_error("Не удалось сохранить shop-data.txt.");
+    }
+    // Касса получает новое состояние только после успешной записи всего файла.
+    store = move(updated);
+}
+
+string utcNow() {
+    const time_t now = time(nullptr);
+    const tm* utc = gmtime(&now);
+    if (!utc) throw runtime_error("Не удалось получить дату операции.");
+    char date[32];
+    if (!strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%SZ", utc)) {
+        throw runtime_error("Не удалось записать дату операции.");
+    }
+    return date;
+}
+
+StoreLock::StoreLock() {
+#ifdef _WIN32
+    file_ = CreateFileA(lockFile, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file_ == INVALID_HANDLE_VALUE) {
+        throw runtime_error("Не удалось открыть хранилище. Проверьте, не запущен ли магазин в другом окне.");
+    }
+#else
+    file_ = open(lockFile, O_CREAT | O_RDWR, 0600);
+    if (file_ == -1) throw runtime_error("Не удалось открыть хранилище.");
+    if (flock(file_, LOCK_EX | LOCK_NB) != 0) {
+        close(file_);
+        throw runtime_error("Не удалось заблокировать хранилище. Проверьте, не запущен ли магазин в другом окне.");
+    }
+#endif
+}
+
+StoreLock::~StoreLock() {
+#ifdef _WIN32
+    CloseHandle(file_);
+#else
+    close(file_);
+#endif
+}
+
+bool saveText(const filesystem::path& path, const string& content) {
+    namespace fs = filesystem;
+    error_code error;
+    // У чека путь содержит receipts/, а у shop.txt родительская папка в пути не указана.
+    if (path.has_parent_path()) {
+        fs::create_directories(path.parent_path(), error);
+        if (error) {
+            return false;
+        }
+    }
+
+    // create_directory резервирует имя за одной записью. После сбоя занятые имена пропускаем.
+    fs::path staging;
+    for (unsigned long long suffix = 0; ; ++suffix) {
+        staging = path;
+        staging += ".tmp." + to_string(suffix);
+        if (fs::create_directory(staging, error)) {
+            break;
+        }
+        if (error && error != errc::file_exists) {
+            return false;
+        }
+    }
+    const auto temporary = staging / "content";
+    ofstream out(temporary, ios::binary);
+    out << content;
+    // Закрытие дописывает буфер на диск. Проверка потока ниже учитывает ошибку этой последней записи.
+    out.close();
+    if (out) {
+        fs::rename(temporary, path, error);
+    }
+    // Запоминаем исход сохранения до уборки временных файлов: у уборки собственный код ошибки.
+    const bool saved = out && !error;
+    error_code cleanupError;
+    fs::remove(temporary, cleanupError);
+    fs::remove(staging, cleanupError);
+    return saved;
 }

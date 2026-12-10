@@ -2,9 +2,10 @@
 
 #include "../types.hpp"
 #include <string>
+#include <optional>
 #include <vector>
 
-struct sqlite3;
+struct Store;
 
 // Позиция для чека содержит цену продажи в копейках и остатки в момент списания.
 struct OrderLine {
@@ -34,9 +35,18 @@ struct OrderSummary {
     Money total;
 };
 
-Id createOrder(sqlite3* db, Id customerId, const std::vector<CartItem>& cart);
-Money getOrderTotal(sqlite3* db, Id orderId);
-std::vector<OrderSummary> getCustomerOrders(sqlite3* db, Id customerId);
-Order getOrder(sqlite3* db, Id orderId);
+struct ReceiptSummary {
+    Id id;
+    std::string customer;
+    std::string date;
+    Money total;
+};
+
+std::vector<ReceiptSummary> getRecentReceipts(const Store& store, int limit = 8);
+Id createOrder(Store& store, Id customerId, const std::vector<CartItem>& cart,
+               std::optional<Money> expectedTotal = std::nullopt);
+Money getOrderTotal(const Store& store, Id orderId);
+std::vector<OrderSummary> getCustomerOrders(const Store& store, Id customerId);
+Order getOrder(const Store& store, Id orderId);
 Money lineTotal(const OrderLine& line);
 Money orderTotal(const Order& order);

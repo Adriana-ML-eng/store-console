@@ -2,152 +2,157 @@
 #include "../database/database.hpp"
 #include "../stock/stock.hpp"
 
-#include <sqlite3.h>
+#include <algorithm>
 #include <limits>
-#include <map>
 #include <stdexcept>
+#include <utility>
 
 using namespace std;
 
 namespace {
-map<Id, Quantity> combineCart(const vector<CartItem>& cart) {
+bool byVariantId(const CartItem& first, const CartItem& second) {
+    return first.variantId < second.variantId;
+}
+
+vector<CartItem> combineCart(const vector<CartItem>& cart) {
     if (cart.empty()) {
         throw invalid_argument("Корзина пуста.");
     }
-    // Позиция заказа уникальна по варианту, поэтому повторные добавления в корзину складываем.
-    map<Id, Quantity> quantities;
+    vector<CartItem> positions;
     for (const CartItem& item : cart) {
         if (item.variantId <= 0 || item.quantity <= 0) {
             throw invalid_argument("Укажите номер варианта и положительное количество.");
         }
-        // При первом обращении map создаёт количество 0. Ссылка позволяет увеличить сумму прямо в этой записи.
-        Quantity& quantity = quantities[item.variantId];
-        // Сравниваем с ещё доступным диапазоном до сложения — переполнение нельзя проверять задним числом.
-        if (item.quantity > numeric_limits<Quantity>::max() - quantity) {
-            throw overflow_error("Количество товара слишком велико.");
+        // Ищем вариант среди уже добавленных позиций.
+        size_t index = 0;
+        while (index < positions.size() && positions[index].variantId != item.variantId) {
+            ++index;
         }
-        quantity += item.quantity;
+        if (index == positions.size()) {
+            positions.push_back(item);
+        } else {
+            Quantity& quantity = positions[index].quantity;
+            if (item.quantity > numeric_limits<Quantity>::max() - quantity) {
+                throw overflow_error("Количество товара слишком велико.");
+            }
+            quantity += item.quantity;
+        }
     }
-    return quantities;
+    // Сохраняем привычный порядок списаний в складском журнале.
+    sort(positions.begin(), positions.end(), byVariantId);
+    return positions;
 }
 
-// Одинаковая проверка для оформления покупки и просмотра истории по номеру покупателя.
-void requireCustomer(sqlite3* db, Id customerId) {
-    Statement query(db, "SELECT id FROM customers WHERE id = ?");
-    query.bind(1, customerId);
-    if (!query.next()) {
-        throw runtime_error("Покупатель не найден.");
+const Customer& requireCustomer(const Store& store, Id customerId) {
+    const Customer* customer = findById(store.customers, customerId);
+    if (!customer) throw runtime_error("Покупатель не найден.");
+    return *customer;
+}
+
+Money checkedLineTotal(Quantity quantity, Money price) {
+    if (quantity <= 0 || price <= 0) {
+        throw invalid_argument("Цена и количество позиции должны быть больше нуля.");
     }
+    if (quantity > numeric_limits<Money>::max() / price) {
+        throw overflow_error("Стоимость позиции слишком велика.");
+    }
+    return quantity * price;
+}
+
+void addToTotal(Money& total, Money amount) {
+    if (amount > numeric_limits<Money>::max() - total) {
+        throw overflow_error("Сумма покупки слишком велика.");
+    }
+    total += amount;
 }
 } // namespace
 
-Id createOrder(sqlite3* db, Id customerId, const vector<CartItem>& cart) {
-    const auto quantities = combineCart(cart);
-    Transaction transaction(db);
-    // Проверяем номер клиента до записи шапки заказа.
-    requireCustomer(db, customerId);
+Id createOrder(Store& store, Id customerId, const vector<CartItem>& cart, optional<Money> expectedTotal) {
+    const vector<CartItem> positions = combineCart(cart);
+    requireCustomer(store, customerId);
 
-    // Сначала получаем общий номер покупки, на который сошлются позиции и склад.
-    Statement insertOrder(db, "INSERT INTO orders(customer_id) VALUES (?)");
-    insertOrder.bind(1, customerId);
-    insertOrder.execute();
-    const Id orderId = sqlite3_last_insert_rowid(db);
-
-    // Цена фиксируется при продаже. Если любая позиция не пройдёт проверку,
-    // транзакция отменит и заказ, и уже записанные складские движения.
-    for (const auto& [variantId, quantity] : quantities) {
-        Statement insertLine(db, R"sql(
-            INSERT INTO order_items(order_id, variant_id, quantity, unit_price)
-            SELECT ?, id, ?, price FROM variants WHERE id = ?
-        )sql");
-        // Три параметра — номер заказа, количество и номер варианта. Значение price для позиции берёт SELECT.
-        insertLine.bind(1, orderId);
-        insertLine.bind(2, quantity);
-        insertLine.bind(3, variantId);
-        insertLine.execute();
-        // Теперь позиция существует, и расход может ссылаться на эту пару order_id и variant_id.
-        recordSale(db, orderId, variantId, quantity);
+    // Если проверка или запись файла завершится ошибкой, исходные данные останутся в store.
+    Store updated = store;
+    const Id orderId = nextId(updated.orders);
+    updated.orders.push_back({orderId, customerId, utcNow()});
+    Money total = 0;
+    for (const CartItem& item : positions) {
+        const Variant* variant = findById(updated.variants, item.variantId);
+        if (!variant) throw runtime_error("Вариант товара не найден.");
+        updated.items.push_back({orderId, item.variantId, item.quantity, variant->price});
+        recordSale(updated, orderId, item.variantId, item.quantity);
+        addToTotal(total, checkedLineTotal(item.quantity, variant->price));
     }
-    // До фиксации проверяем, что сумма покупки помещается в тип Money.
-    getOrderTotal(db, orderId);
-    transaction.commit();
+    if (expectedTotal && total != *expectedTotal) {
+        throw runtime_error("Цена изменилась. Откройте продажу заново для проверки суммы.");
+    }
+    saveChanges(store, move(updated));
     return orderId;
 }
 
-// Чек объединяет модель и покупателя с ценой и остатками, записанными именно для этой продажи.
-Order getOrder(sqlite3* db, Id orderId) {
-    Statement query(db, R"sql(
-        SELECT o.created_at, c.name, v.id, p.model, v.color, v.size, i.quantity, i.unit_price,
-               m.stock_before, m.stock_after
-        FROM orders o
-        JOIN customers c ON c.id = o.customer_id
-        JOIN order_items i ON i.order_id = o.id
-        JOIN variants v ON v.id = i.variant_id
-        JOIN products p ON p.id = v.product_id
-        JOIN stock_movements m ON m.order_id = i.order_id AND m.variant_id = i.variant_id
-        WHERE o.id = ?
-        ORDER BY v.id
-    )sql");
-    query.bind(1, orderId);
-    // Отсутствие первой строки означает, что по этому номеру нечего печатать.
-    if (!query.next()) {
-        throw runtime_error("Покупка не найдена.");
+Order getOrder(const Store& store, Id orderId) {
+    const SavedOrder* saved = findById(store.orders, orderId);
+    if (!saved) throw runtime_error("Покупка не найдена.");
+
+    Order order{orderId, saved->date, requireCustomer(store, saved->customerId).name, {}};
+    for (const SavedItem& item : store.items) {
+        if (item.orderId != orderId) continue;
+        const Variant* variant = findById(store.variants, item.variantId);
+        const Product* product = findById(store.products, variant->productId);
+        const StockMovement* sale = nullptr;
+        for (const StockMovement& movement : store.movements) {
+            if (movement.orderId == orderId && movement.variantId == item.variantId) {
+                sale = &movement;
+                break;
+            }
+        }
+        if (!sale || sale->delta != -item.quantity) {
+            throw runtime_error("В журнале отсутствует корректное списание по покупке.");
+        }
+        order.lines.push_back({variant->id, product->name, variant->color, variant->size,
+                               item.quantity, item.price, sale->before, sale->after});
     }
-    Order order{orderId, query.text(0), query.text(1), {}};
-    // Первая строка уже выбрана выше. do обрабатывает её до перехода к следующей позиции.
-    do {
-        order.lines.push_back({query.integer(2), query.text(3), query.text(4), query.text(5),
-                               query.integer(6), query.integer(7), query.integer(8), query.integer(9)});
-    } while (query.next());
+    if (order.lines.empty()) throw runtime_error("Покупка не найдена.");
     return order;
 }
 
-// Проверяем предел до умножения, пока результат ещё точно помещается в Money.
 Money lineTotal(const OrderLine& line) {
-    if (line.quantity <= 0 || line.unitPrice <= 0) {
-        throw invalid_argument("Цена и количество позиции должны быть больше нуля.");
-    }
-    if (line.quantity > numeric_limits<Money>::max() / line.unitPrice) {
-        throw overflow_error("Стоимость позиции слишком велика.");
-    }
-    return line.quantity * line.unitPrice;
+    return checkedLineTotal(line.quantity, line.unitPrice);
 }
 
-// Даже если каждая позиция помещается в Money, их общая сумма может превысить предел.
 Money orderTotal(const Order& order) {
     Money total = 0;
-    // Например, для двух пар по 35050 копеек lineTotal вернёт 70100. Такую сумму прибавляем один раз.
-    for (const OrderLine& line : order.lines) {
-        const Money amount = lineTotal(line);
-        if (amount > numeric_limits<Money>::max() - total) {
-            throw overflow_error("Сумма покупки слишком велика.");
-        }
-        total += amount;
-    }
+    for (const OrderLine& line : order.lines) addToTotal(total, lineTotal(line));
     return total;
 }
 
-Money getOrderTotal(sqlite3* db, Id orderId) {
-    // getOrder восстанавливает позиции по ID, затем orderTotal считает итог по их сохранённым ценам.
-    return orderTotal(getOrder(db, orderId));
+Money getOrderTotal(const Store& store, Id orderId) {
+    Money total = 0;
+    for (const SavedItem& item : store.items) {
+        if (item.orderId == orderId) addToTotal(total, checkedLineTotal(item.quantity, item.price));
+    }
+    if (total == 0) throw runtime_error("Покупка не найдена.");
+    return total;
 }
 
-// У зарегистрированного покупателя список может быть пуст, если покупок ещё не было.
-vector<OrderSummary> getCustomerOrders(sqlite3* db, Id customerId) {
-    requireCustomer(db, customerId);
-    // createOrder проверяет произведения и сумму в копейках до фиксации заказа.
-    Statement query(db, R"sql(
-        SELECT o.id, o.created_at, SUM(i.quantity * i.unit_price)
-        FROM orders o
-        JOIN order_items i ON i.order_id = o.id
-        WHERE o.customer_id = ?
-        GROUP BY o.id, o.created_at
-        ORDER BY o.id
-    )sql");
-    query.bind(1, customerId);
+vector<OrderSummary> getCustomerOrders(const Store& store, Id customerId) {
+    requireCustomer(store, customerId);
     vector<OrderSummary> orders;
-    while (query.next()) {
-        orders.push_back({query.integer(0), query.text(1), query.integer(2)});
+    for (const SavedOrder& order : store.orders) {
+        if (order.customerId == customerId) {
+            orders.push_back({order.id, order.date, getOrderTotal(store, order.id)});
+        }
     }
     return orders;
+}
+
+vector<ReceiptSummary> getRecentReceipts(const Store& store, int limit) {
+    vector<ReceiptSummary> receipts;
+    for (size_t i = store.orders.size(); i > 0; --i) {
+        if (limit >= 0 && receipts.size() == static_cast<size_t>(limit)) break;
+        const SavedOrder& order = store.orders[i - 1];
+        receipts.push_back({order.id, requireCustomer(store, order.customerId).name, order.date,
+                            getOrderTotal(store, order.id)});
+    }
+    return receipts;
 }

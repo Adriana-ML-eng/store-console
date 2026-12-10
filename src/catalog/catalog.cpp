@@ -1,75 +1,60 @@
 #include "catalog.hpp"
 #include "../database/database.hpp"
 
-#include <sqlite3.h>
-#include <stdexcept>
-
 using namespace std;
 
-// SQLite присваивает номер категории; консоль показывает его для добавления моделей.
-Id addCategory(sqlite3* db, const string& name) {
-    Statement query(db, "INSERT INTO categories(name) VALUES (?)");
-    // Первый знак вопроса — место для названия. bind передаёт текст в SQLite отдельно от SQL-команды.
-    query.bind(1, name);
-    query.execute();
-    return sqlite3_last_insert_rowid(db);
-}
-
-// Внешний ключ category_id связывает модель с существующей категорией.
-Id addProduct(sqlite3* db, Id categoryId, const string& model) {
-    Statement query(db, "INSERT INTO products(category_id, model) VALUES (?, ?)");
-    // Для новой модели первый параметр — ID категории, второй — введённое название.
-    query.bind(1, categoryId);
-    query.bind(2, model);
-    query.execute();
-    return sqlite3_last_insert_rowid(db);
-}
-
-Id addVariant(sqlite3* db, Id productId, const string& color,
-              const string& size, Money price) {
-    // Консоль уже перевела цену в копейки: сюда для 350,50 ₽ приходит 35050.
-    if (price <= 0) {
-        throw invalid_argument("Цена должна быть больше нуля.");
+Id addCategory(Store& store, const string& name) {
+    for (const Category& category : store.categories) {
+        if (category.name == name) throw runtime_error("Категория с таким названием уже есть.");
     }
-    // Цена относится к варианту. Начальный остаток 0 устанавливается схемой таблицы.
-    Statement query(db, "INSERT INTO variants(product_id, color, size, price) VALUES (?, ?, ?, ?)");
-    query.bind(1, productId);
-    query.bind(2, color);
-    // Размер хранится строкой: допустимы и «42», и «M».
-    query.bind(3, size);
-    query.bind(4, price);
-    query.execute();
-    return sqlite3_last_insert_rowid(db);
+    const Id id = nextId(store.categories);
+    store.categories.push_back({id, name});
+    return id;
 }
 
-// Список категорий используется для выбора фильтра в меню каталога.
-vector<Category> getCategories(sqlite3* db) {
-    Statement query(db, "SELECT id, name FROM categories ORDER BY id");
-    // Каждый вызов next() выбирает следующую строку. В SELECT столбец 0 — id, столбец 1 — name.
-    vector<Category> categories;
-    while (query.next()) {
-        categories.push_back({query.integer(0), query.text(1)});
+Id addProduct(Store& store, Id categoryId, const string& model) {
+    if (!findById(store.categories, categoryId)) throw runtime_error("Категория не найдена.");
+    for (const Product& product : store.products) {
+        if (product.categoryId == categoryId && product.name == model) {
+            throw runtime_error("В этой категории уже есть такая модель.");
+        }
     }
-    return categories;
+    const Id id = nextId(store.products);
+    store.products.push_back({id, categoryId, model});
+    return id;
 }
 
-// При фильтре 0 выбираем все категории. LEFT JOIN сохраняет в выдаче модели без вариантов.
-vector<CatalogEntry> getProductsByCategory(sqlite3* db, Id categoryId) {
-    Statement query(db, R"sql(
-        SELECT p.id, c.name, p.model, v.id, v.color, v.size, v.price, v.stock
-        FROM products p
-        JOIN categories c ON c.id = p.category_id
-        LEFT JOIN variants v ON v.product_id = p.id
-        WHERE ?1 = 0 OR c.id = ?1
-        ORDER BY p.id, v.id
-    )sql");
-    query.bind(1, categoryId);
-    // Для каждой комбинации цвета и размера запрос возвращает отдельную строку одной модели.
-    vector<CatalogEntry> products;
-    while (query.next()) {
-        // Порядок полей CatalogEntry здесь повторяет SELECT. У модели без вариантов v.id равен NULL и читается как 0.
-        products.push_back({query.integer(0), query.text(1), query.text(2), query.integer(3),
-                            query.text(4), query.text(5), query.integer(6), query.integer(7)});
+Id addVariant(Store& store, Id productId, const string& color, const string& size, Money price) {
+    if (price <= 0) throw invalid_argument("Цена должна быть больше нуля.");
+    if (!findById(store.products, productId)) throw runtime_error("Модель не найдена.");
+    for (const Variant& variant : store.variants) {
+        if (variant.productId == productId && variant.color == color && variant.size == size) {
+            throw runtime_error("У этой модели уже есть такой цвет и размер.");
+        }
     }
-    return products;
+    const Id id = nextId(store.variants);
+    store.variants.push_back({id, productId, color, size, price, 0});
+    return id;
+}
+
+vector<Category> getCategories(const Store& store) {
+    return store.categories;
+}
+
+vector<CatalogEntry> getProductsByCategory(const Store& store, Id categoryId) {
+    vector<CatalogEntry> catalog;
+    for (const Product& product : store.products) {
+        if (categoryId != 0 && product.categoryId != categoryId) continue;
+        const Category* category = findById(store.categories, product.categoryId);
+        bool hasVariant = false;
+        for (const Variant& variant : store.variants) {
+            if (variant.productId != product.id) continue;
+            catalog.push_back({product.id, category->name, product.name, variant.id,
+                               variant.color, variant.size, variant.price, variant.stock});
+            hasVariant = true;
+        }
+        // Модель показывается в каталоге сразу, даже пока у неё нет вариантов.
+        if (!hasVariant) catalog.push_back({product.id, category->name, product.name, 0, {}, {}, 0, 0});
+    }
+    return catalog;
 }

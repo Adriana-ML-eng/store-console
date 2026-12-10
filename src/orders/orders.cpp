@@ -1,14 +1,8 @@
 #include "../shop.hpp"
 
-#include <algorithm>
-
 using namespace std;
 
 namespace {
-bool byVariantId(const CartItem& first, const CartItem& second) {
-    return first.variantId < second.variantId;
-}
-
 vector<CartItem> combineCart(const vector<CartItem>& cart) {
     if (cart.empty()) {
         throw invalid_argument("Корзина пуста.");
@@ -18,23 +12,19 @@ vector<CartItem> combineCart(const vector<CartItem>& cart) {
         if (item.variantId <= 0 || item.quantity <= 0) {
             throw invalid_argument("Укажите номер варианта и положительное количество.");
         }
-        // Ищем вариант среди уже добавленных позиций.
-        size_t index = 0;
-        while (index < positions.size() && positions[index].variantId != item.variantId) {
-            ++index;
-        }
-        if (index == positions.size()) {
-            positions.push_back(item);
+        // Держим строки по номеру варианта, как в чеке и складском журнале.
+        auto row = positions.begin();
+        while (row != positions.end() && row->variantId < item.variantId) ++row;
+        if (row == positions.end() || row->variantId != item.variantId) {
+            positions.insert(row, item);
         } else {
-            Quantity& quantity = positions[index].quantity;
+            Quantity& quantity = row->quantity;
             if (item.quantity > numeric_limits<Quantity>::max() - quantity) {
                 throw overflow_error("Количество товара слишком велико.");
             }
             quantity += item.quantity;
         }
     }
-    // Сохраняем привычный порядок списаний в складском журнале.
-    sort(positions.begin(), positions.end(), byVariantId);
     return positions;
 }
 

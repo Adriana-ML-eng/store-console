@@ -1,8 +1,6 @@
-#include "database.hpp"
+#include "../shop.hpp"
 
 #include <filesystem>
-#include <stdexcept>
-
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -10,15 +8,9 @@
 #include <utility>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <share.h>
 #else
-#include <fcntl.h>
 #include <sys/file.h>
-#include <unistd.h>
 #endif
 
 using namespace std;
@@ -193,11 +185,8 @@ string storeTables(const Store& store) {
 }
 
 void saveChanges(Store& store, Store& updated) {
-    ostringstream text;
-    text << "SHOP_DATA 1 " << updated.catalogVersion << '\n';
-    text << storeTables(updated);
-    text << "END\n";
-    if (!saveText(dataFile, text.str())) {
+    const string text = "SHOP_DATA 1 " + to_string(updated.catalogVersion) + "\n" + storeTables(updated) + "END\n";
+    if (!saveText(dataFile, text)) {
         throw runtime_error("Не удалось сохранить shop-data.txt.");
     }
     // Касса получает новое состояние только после успешной записи всего файла.
@@ -217,27 +206,19 @@ string utcNow() {
 
 StoreLock::StoreLock() {
 #ifdef _WIN32
-    file_ = CreateFileA(lockFile, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
-                        FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file_ == INVALID_HANDLE_VALUE) {
-        throw runtime_error("Не удалось открыть хранилище. Проверьте, не запущен ли магазин в другом окне.");
-    }
+    file_ = _fsopen(lockFile, "a", _SH_DENYRW);
 #else
-    file_ = open(lockFile, O_CREAT | O_RDWR, 0600);
-    if (file_ == -1) throw runtime_error("Не удалось открыть хранилище.");
-    if (flock(file_, LOCK_EX | LOCK_NB) != 0) {
-        close(file_);
-        throw runtime_error("Не удалось заблокировать хранилище. Проверьте, не запущен ли магазин в другом окне.");
+    file_ = fopen(lockFile, "a");
+    if (file_ && flock(fileno(file_), LOCK_EX | LOCK_NB) != 0) {
+        fclose(file_);
+        file_ = nullptr;
     }
 #endif
+    if (!file_) throw runtime_error("Не удалось открыть хранилище. Проверьте, не запущен ли магазин в другом окне.");
 }
 
 StoreLock::~StoreLock() {
-#ifdef _WIN32
-    CloseHandle(file_);
-#else
-    close(file_);
-#endif
+    fclose(file_);
 }
 
 bool saveText(const string& filename, const string& content) {

@@ -181,6 +181,23 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([(row[4], row[6]) for row in self.rows("stock_movements")],
                          [("10", "10"), ("-10", "0")])
 
+    def test_two_registers_cannot_write_the_same_store(self):
+        before = self.data.read_bytes()
+        with subprocess.Popen([PROGRAM], cwd=self.folder, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+            try:
+                # Первое окно выводит меню только после открытия хранилища.
+                self.assertTrue(first.stdout.readline())
+                second = subprocess.run([PROGRAM], cwd=self.folder, input="7\n1\n5\n0\n",
+                                        capture_output=True, encoding="utf-8", timeout=10)
+                self.assertEqual(second.returncode, 1)
+                self.assertIn("другом окне", second.stderr)
+                self.assertEqual(self.data.read_bytes(), before)
+            finally:
+                first.kill()
+                first.communicate(timeout=10)
+        self.assertIn("Остаток: 10 шт.", self.menu(9, 1))
+
     def test_incomplete_file_is_not_overwritten(self):
         incomplete = self.data.read_bytes().removesuffix(b"END\n")
         self.data.write_bytes(incomplete)

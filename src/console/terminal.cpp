@@ -1,19 +1,13 @@
 #include "terminal.hpp"
 
 #include <iostream>
-#include <cstdlib>
-#include <string>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <windows.h>
 #else
 #include <poll.h>
 #include <sys/ioctl.h>
-#include <termios.h>
+#include <cstdlib>
 #include <unistd.h>
 #endif
 

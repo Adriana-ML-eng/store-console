@@ -1,5 +1,4 @@
-#include "customers.hpp"
-#include "../database/database.hpp"
+#include "../shop.hpp"
 
 using namespace std;
 

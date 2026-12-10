@@ -1,6 +1,4 @@
-#include "catalog.hpp"
-#include "../database/database.hpp"
-#include "../stock/stock.hpp"
+#include "../shop.hpp"
 
 using namespace std;
 

@@ -1,7 +1,4 @@
-#include "orders.hpp"
-#include "../database/database.hpp"
-#include "../customers/customers.hpp"
-#include "../stock/stock.hpp"
+#include "../shop.hpp"
 
 #include <algorithm>
 

@@ -10,6 +10,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 using namespace std;
 
 // ---------------------------------------------------------
@@ -303,57 +306,6 @@ void showVariants(const Store& s) {
     }
 }
 
-void addCategory(Store& s) {
-    const string name = readText("Название категории: ");
-    if (!validName(name)) {
-        cout << "Название должно состоять из букв, пробелов и дефиса." << endl;
-        return;
-    }
-    s.categories.push_back({ name });
-    saveStore(s);
-    cout << "Категория №" << s.categories.size() << " добавлена." << endl;
-}
-
-void addProduct(Store& s) {
-    if (s.categories.empty()) {
-        cout << "Сначала добавьте категорию." << endl;
-        return;
-    }
-    showCategories(s);
-    const int category = readNumberInRange("Номер категории: ", 1, (int)s.categories.size());
-    const string name = readText("Название модели: ");
-    if (name.empty()) {
-        cout << "Название не может быть пустым." << endl;
-        return;
-    }
-    s.products.push_back({ category, name });
-    saveStore(s);
-    cout << "Модель №" << s.products.size() << " добавлена." << endl;
-}
-
-void addVariant(Store& s) {
-    if (s.products.empty()) {
-        cout << "Сначала добавьте модель." << endl;
-        return;
-    }
-    for (size_t i = 0; i < s.products.size(); ++i) {
-        cout << i + 1 << ". ";
-        showProduct(s, (int)i);
-        cout << endl;
-    }
-    const int product = readNumberInRange("Номер модели: ", 1, (int)s.products.size());
-    const string color = readText("Цвет: ");
-    const string size = readText("Размер: ");
-    const int price = readNumber("Цена в рублях: ");
-    if (price <= 0) {
-        cout << "Цена должна быть больше нуля." << endl;
-        return;
-    }
-    s.variants.push_back({ product, color, size, price, 0 });
-    saveStore(s);
-    cout << "Вариант №" << s.variants.size() << " добавлен." << endl;
-}
-
 void showCatalog(const Store& s) {
     if (s.products.empty()) {
         cout << "Каталог пуст." << endl;
@@ -606,20 +558,21 @@ void purchase(Store& s) {
 void showMenu() {
     cout << endl;
     cout << "=== МАГАЗИН GUCCI ===" << endl;
-    cout << "1. Добавить категорию" << endl;
-    cout << "2. Добавить модель" << endl;
-    cout << "3. Добавить вариант" << endl;
-    cout << "4. Каталог" << endl;
-    cout << "5. Регистрация покупателя" << endl;
-    cout << "6. Покупатели" << endl;
-    cout << "7. Приход" << endl;
-    cout << "8. Списание" << endl;
-    cout << "9. Остаток" << endl;
-    cout << "10. Новая покупка" << endl;
+    cout << "1. Каталог" << endl;
+    cout << "2. Регистрация покупателя" << endl;
+    cout << "3. Покупатели" << endl;
+    cout << "4. Приход" << endl;
+    cout << "5. Списание" << endl;
+    cout << "6. Остаток" << endl;
+    cout << "7. Новая покупка" << endl;
     cout << "0. Выход" << endl;
 }
 
 int main() {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
     Store store;
     if (!fileExists(F_VARIANTS)) {
         seedStore(store);
@@ -635,18 +588,15 @@ int main() {
 
     for (;;) {
         showMenu();
-        const int choice = readNumberInRange("Ваш выбор: ", 0, 10);
+        const int choice = readNumberInRange("Ваш выбор: ", 0, 7);
         if (choice == 0) break;
-        if (choice == 1) addCategory(store);
-        if (choice == 2) addProduct(store);
-        if (choice == 3) addVariant(store);
-        if (choice == 4) showCatalog(store);
-        if (choice == 5) registerCustomer(store);
-        if (choice == 6) showCustomers(store);
-        if (choice == 7) receiveStock(store);
-        if (choice == 8) writeOffStock(store);
-        if (choice == 9) showStock(store);
-        if (choice == 10) purchase(store);
+        if (choice == 1) showCatalog(store);
+        if (choice == 2) registerCustomer(store);
+        if (choice == 3) showCustomers(store);
+        if (choice == 4) receiveStock(store);
+        if (choice == 5) writeOffStock(store);
+        if (choice == 6) showStock(store);
+        if (choice == 7) purchase(store);
     }
     cout << "До свидания!" << endl;
     return 0;

@@ -5,3 +5,11 @@
 /build/
 /shop-data.txt
 /shop-data.txt.tmp.*/
+/categories.txt
+/products.txt
+/variants.txt
+/customers.txt
+/store.exe
+/*.obj
+/*.pdb
+/*.ilk
